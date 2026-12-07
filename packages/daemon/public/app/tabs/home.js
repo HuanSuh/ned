@@ -11,6 +11,7 @@ import { renderWatchCards } from "../features/watchcards.js";
 import { V, greet, say } from "../features/personas.js";
 import { autoSchedChip } from "../features/autosched.js";
 import { dailyFailedLine } from "../features/dailyfail.js";
+import { claudeCliLine } from "../features/claudecli.js";
 import { init as initRespBand, renderRespBand } from "../features/respband.js";
 import { isOpenSrc, openAtt, revAt, revCls, srcCheck, srcKey, withFold } from "../features/reviewed.js";
 import { loadAgenda, loadState, loadTodos, renderAll, renderHeader } from "../main.js";
@@ -188,6 +189,8 @@ export function homeLine() {
     if (w.length) bits.push(V().wait(w));
   }
   const sub = [];
+  const cli = claudeCliLine(S.state); // claude CLI too old → every claude run fails (src/claude-cli.ts)
+  if (cli) sub.push(cli);
   const dfail = dailyFailedLine(S.state, now); // automatic morning briefing gave up after its retries
   if (dfail) sub.push(dfail);
   const ned = openAtt().filter((a) => a.source !== "sessions").length;

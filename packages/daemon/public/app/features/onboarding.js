@@ -9,6 +9,7 @@ import { S } from "../state.js";
 import { renderConfig, isDirty } from "../tabs/settings.js";
 import { teamIdError } from "../tabs/settings-links.js";
 import { hideModal, showModal, trapTab } from "../ui/modal.js";
+import { claudeCliRow } from "./claudecli.js";
 import { toast } from "../ui/toast.js";
 import { $, esc } from "../util.js";
 
@@ -38,6 +39,9 @@ export function onboardingHtml(ob, { inApp }) {
     + `<button type="button" class="btn small" data-obrefresh="1" ${ob.loading ? "disabled" : ""}>${ob.loading ? '<span class="spin"></span>확인 중…' : "다시 확인"}</button></div>`;
   if (!d) return head + `<p class="hint">${ob.error ? `확인 실패: ${esc(ob.error)}` : '<span class="spin"></span>확인 중… (claude 를 한 번 띄워 커넥터 상태를 읽어 — 토큰은 안 써)'}</p>`;
   const rows = d.sources.length ? d.sources.map((s) => sourceRow(s, ob.loading)).join("") : `<p class="hint">켜진 소스가 없어.</p>`;
+  const c = claudeCliRow(d.claude_cli);
+  const cli = c ? `<div class="obh"><h4>claude CLI</h4>${chip([c.cls, c.chip])}</div><div class="obrow" data-obcli="${esc(d.claude_cli.status)}"><span class="obd">${esc(c.text)}</span></div>`
+    + (c.fix ? `<p class="hint">${esc(c.fix)}</p>` : "") : "";
   let team = "";
   if (d.slack_team_id.status !== "n/a") {
     team = `<div class="obh"><h4>Slack 팀 ID</h4>${chip(d.slack_team_id.status === "ok" ? ["g", "설정됨"] : ["a", "없음"])}</div>`
@@ -58,7 +62,7 @@ export function onboardingHtml(ob, { inApp }) {
   const sign = `<div class="obh"><h4>코드 서명</h4>${chip(sg.status === "ok" ? ["g", sg.identity] : sg.status === "untrusted" ? ["a", "신뢰 안 됨"] : sg.status === "missing" ? ["a", "없음 (ad-hoc)"] : ["r", "확인 실패"])}</div>`
     + (sg.status === "ok" ? `<p class="hint">재설치해도 macOS 가 권한을 다시 묻지 않아.</p>`
       : `<p class="hint">없으면 설치할 때마다 macOS 가 권한을 다시 물어. 터미널에서 한 번 실행하고(키체인·암호 대화상자 승인) <code>/ned:install</code> 을 다시 하면 <b>다음 설치부터</b> 적용돼.</p><div class="obrow"><code class="obcmd">${esc(sg.command)}</code></div>`);
-  return head + rows + team + login + sign;
+  return cli + head + rows + team + login + sign;
 }
 
 function render() {

@@ -54,6 +54,11 @@ final class DaemonManager: ObservableObject {
     private var healthTimer: Timer?
     private var externalMisses = 0
     private var pendingRestart: DispatchWorkItem?
+    /// node / claude the child we spawned runs with (nil while we own no child) — compared after a tool cache refresh.
+    private var runningTools: (node: String?, claude: String?)?
+    /// (node, claude) pairs an automatic restart was already made for: at most once each per app run (no loops).
+    private var autoRestartedFor = Set<String>()
+    private var autoRestartTask: Task<Void, Never>?
 
     private let maxRestarts = 5
     private let restartWindow: TimeInterval = 600
@@ -237,6 +242,7 @@ final class DaemonManager: ObservableObject {
         let (tools, hit, secs) = await Task.detached { ToolResolver.resolveCached(AppConfig.toolCacheDefaults) }.value
         resolvingTools = false
         note("resolved node=\(tools.node ?? "nil") claude=\(tools.claude ?? "nil") (\(tools.source), \(String(format: "%.1f", secs))s)")
+        for n in tools.notes { note("tool search: \(n)") }
         if hit { refreshToolCacheInBackground() }
         guard !stopping else { return }
         bootStage = .spawn
@@ -247,11 +253,14 @@ final class DaemonManager: ObservableObject {
         if tools.claude == nil { note("warning: claude not found — briefings will fail until it is on PATH") }
 
         var env = ProcessInfo.processInfo.environment
-        var dirs = [tools.node, tools.claude].compactMap { $0.map { ($0 as NSString).deletingLastPathComponent } }
-        dirs += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-        dirs += (env["PATH"] ?? "").split(separator: ":").map(String.init)
-        var seen = Set<String>()
-        env["PATH"] = dirs.filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: ":")
+        env["PATH"] = ToolPick.daemonPath(
+            node: tools.node, claude: tools.claude,
+            fixed: ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"],
+            inherited: (env["PATH"] ?? "").split(separator: ":").map(String.init),
+            isExec: { FileManager.default.isExecutableFile(atPath: $0) }
+        ).joined(separator: ":")
+        // The daemon spawns exactly this claude (packages/daemon/src/claude-cli.ts claudeBin), not whatever PATH finds first.
+        if let c = tools.claude { env["NED_CLAUDE_BIN"] = c } else { env.removeValue(forKey: "NED_CLAUDE_BIN") }
         env["NED_PORT"] = String(AppConfig.port)
         env["NED_HOME"] = AppConfig.home
         // The app posts notifications itself (Notifier); the daemon must not add osascript banners.
@@ -279,15 +288,17 @@ final class DaemonManager: ObservableObject {
             return
         }
         process = p
+        runningTools = (node, tools.claude)
         status = .starting(pid: p.processIdentifier)
         bootStage = .connect
         watchUntilHealthy(pid: p.processIdentifier)
-        note("spawned daemon pid \(p.processIdentifier): \(node) \(cli) run (PATH=\(env["PATH"] ?? ""), NED_NO_LLM=\(env["NED_NO_LLM"] ?? "unset"), NED_NOTIFY=\(env["NED_NOTIFY"] ?? "unset"))")
+        note("spawned daemon pid \(p.processIdentifier): \(node) \(cli) run (PATH=\(env["PATH"] ?? ""), NED_CLAUDE_BIN=\(env["NED_CLAUDE_BIN"] ?? "unset"), NED_NO_LLM=\(env["NED_NO_LLM"] ?? "unset"), NED_NOTIFY=\(env["NED_NOTIFY"] ?? "unset"))")
     }
 
     private func childExited(_ proc: Process, code: Int32, signaled: Bool) {
         guard proc === process else { return }
         process = nil
+        runningTools = nil
         note("daemon pid \(proc.processIdentifier) exited (\(signaled ? "signal" : "code") \(code))")
         guard !stopping else { return }
         let now = Date()
@@ -322,26 +333,69 @@ final class DaemonManager: ObservableObject {
         note("daemon pid \(pid) healthy on :\(AppConfig.port) (\(String(format: "%.1f", bootElapsed))s after boot start)")
     }
 
-    /// After a cache hit: run the full (slow) search off the main thread; if it picks other paths (a newer node or
-    /// claude), only the cache is updated — the running daemon keeps its tools until the next restart.
+    /// After a cache hit: run the full (slow) search off the main thread and update the cache — a value whose version
+    /// could not be read never replaces a cached one (ToolPick.merged). If the cache then names another node or claude
+    /// than the running child uses, the daemon is restarted once for that pair (after its claude runs finish) — a
+    /// stale tool must not keep running until some later restart (seen: 4 days of `unknown option '--tools'`).
     private func refreshToolCacheInBackground() {
         Task.detached(priority: .utility) {
             let t0 = Date()
             let full = ToolResolver.resolve()
             let secs = Date().timeIntervalSince(t0)
             await MainActor.run {
-                guard full.node != nil else { DaemonManager.shared.note("tool cache refresh: full search found no node (\(String(format: "%.1f", secs))s) — cache kept"); return }
+                let me = DaemonManager.shared
+                for n in full.notes { me.note("tool cache refresh: \(n)") }
+                guard full.node != nil else { me.note("tool cache refresh: full search found no node (\(String(format: "%.1f", secs))s) — cache kept"); return }
                 let d = AppConfig.toolCacheDefaults
-                if ToolResolver.Cache.matches(full, d) {
-                    ToolResolver.Cache.save(full, d)
-                    DaemonManager.shared.note("tool cache refresh: unchanged (\(full.source), \(String(format: "%.1f", secs))s)")
-                } else {
-                    let old = "node=\(d.string(forKey: ToolResolver.Cache.nodeKey) ?? "nil") claude=\(d.string(forKey: ToolResolver.Cache.claudeKey) ?? "nil")"
-                    ToolResolver.Cache.save(full, d)
-                    DaemonManager.shared.note("tool cache refresh: updated \(old) → node=\(full.node ?? "nil") claude=\(full.claude ?? "nil") (\(full.source), \(String(format: "%.1f", secs))s) — applies from the next restart")
-                }
+                let old = "node=\(d.string(forKey: ToolResolver.Cache.nodeKey) ?? "nil") claude=\(d.string(forKey: ToolResolver.Cache.claudeKey) ?? "nil")"
+                let saved = ToolResolver.Cache.saveMerged(full, d)
+                let kept = [full.node != saved.node ? "node (version unread)" : nil, full.claude != saved.claude ? "claude (no version read)" : nil].compactMap { $0 }
+                let keptNote = kept.isEmpty ? "" : " — kept cached \(kept.joined(separator: ", "))"
+                let now = "node=\(saved.node ?? "nil") claude=\(saved.claude ?? "nil")"
+                me.note("tool cache refresh: \(old == now ? "unchanged" : "updated \(old) → \(now)") (\(full.source), \(String(format: "%.1f", secs))s)\(keptNote)")
+                me.applyRefreshedTools(saved)
             }
         }
+    }
+
+    /// The cache now names other tools than the child runs with → restart it (once per pair), after in-flight claude
+    /// runs finish (GET /api/state `claude_running`, polled every 15 s, at most 10 min). Adopted (external) daemons are left alone.
+    private func applyRefreshedTools(_ cached: ToolResolver.Result) {
+        guard process != nil,
+              let key = ToolPick.restartTarget(running: runningTools, cached: (cached.node, cached.claude), alreadyTried: autoRestartedFor) else { return }
+        autoRestartedFor.insert(key)
+        let was = "node=\(runningTools?.node ?? "nil") claude=\(runningTools?.claude ?? "nil")"
+        note("tool cache refresh: daemon runs \(was), cache now \(key) — restarting the daemon to apply it")
+        autoRestartTask?.cancel()
+        autoRestartTask = Task { @MainActor [weak self] in
+            // A child still starting: let it come up first (≤ 90 s) so claude_running can be read.
+            for _ in 0..<90 {
+                guard let self, !Task.isCancelled, !self.stopping, self.process != nil else { return }
+                if case .starting = self.status { try? await Task.sleep(nanoseconds: 1_000_000_000) } else { break }
+            }
+            for i in 0..<40 {
+                guard let self, !Task.isCancelled, !self.stopping else { return }
+                let busy = await Self.claudeRunning(timeout: 2) ?? 0
+                if busy == 0 { break }
+                if i == 0 { self.note("tool cache refresh: waiting for \(busy) claude run(s) to finish before the restart") }
+                if i == 39 { self.note("tool cache refresh: claude still running after 10 min — restarting anyway"); break }
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+            }
+            guard let self, !Task.isCancelled, !self.stopping, self.process != nil else { return }
+            self.note("tool cache refresh: restarting daemon for \(key)")
+            self.restart()
+        }
+    }
+
+    /// GET /api/state `claude_running` (claude processes the daemon has in flight); nil = no answer / older daemon.
+    nonisolated static func claudeRunning(timeout: TimeInterval) async -> Int? {
+        var req = URLRequest(url: AppConfig.baseURL.appendingPathComponent("api/state"))
+        req.timeoutInterval = timeout
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return obj["claude_running"] as? Int
     }
 
     private func tick() async {
@@ -419,7 +473,14 @@ final class DaemonManager: ObservableObject {
 /// interactive shell runs the whole `.zshrc` (oh-my-zsh, p10k, PATH entries and scripts under ~/Documents…),
 /// and that is what made macOS ask Ned.app for 문서 폴더 access.
 enum ToolResolver {
-    struct Result: Sendable { var node: String?; var claude: String?; var source: String }
+    struct Result: Sendable {
+        var node: String?; var claude: String?; var source: String
+        /// `node --version` / `claude --version` was read for the chosen one (false = picked blind, see ToolPick).
+        var nodeVerified = false
+        var claudeVerified = false
+        /// Why version checks failed etc. — logged by DaemonManager.
+        var notes: [String] = []
+    }
     static let minNodeMajor = 18
 
     // MARK: last-good cache (UserDefaults toolCache.node / .claude / .version)
@@ -450,6 +511,19 @@ enum ToolResolver {
             d.string(forKey: nodeKey) == r.node && d.string(forKey: claudeKey) == r.claude
         }
 
+        /// Save a fresh search, but a node / claude whose version could not be read does not replace the cached
+        /// (last verified) one (ToolPick.merged). Returns what is cached now.
+        @discardableResult
+        static func saveMerged(_ r: Result, _ d: UserDefaults) -> Result {
+            var m = r
+            let usable = { (k: String) in d.string(forKey: k).flatMap { FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil } }
+            m.node = ToolPick.merged(fresh: r.node, verified: r.nodeVerified, cached: usable(nodeKey))
+            m.claude = ToolPick.merged(fresh: r.claude, verified: r.claudeVerified, cached: usable(claudeKey))
+            if m.node != r.node || m.claude != r.claude { m.source += " (kept cached " + [m.node != r.node ? "node" : nil, m.claude != r.claude ? "claude" : nil].compactMap { $0 }.joined(separator: ", ") + ")" }
+            save(m, d)
+            return m
+        }
+
         static func clear(_ d: UserDefaults) { for k in [nodeKey, claudeKey, versionKey] { d.removeObject(forKey: k) } }
     }
 
@@ -459,7 +533,12 @@ enum ToolResolver {
         let t0 = Date()
         if let r = Cache.load(d) { return (r, true, Date().timeIntervalSince(t0)) }
         var r = resolve()
-        if r.node != nil { Cache.save(r, d) }
+        if r.node != nil {
+            // A cached claude still executable beats one picked without a readable version (ToolPick.merged).
+            let notes = r.notes
+            r = Cache.saveMerged(r, d)
+            r.notes = notes
+        }
         r.source = "cache miss — " + r.source
         return (r, false, Date().timeIntervalSince(t0))
     }
@@ -484,26 +563,30 @@ enum ToolResolver {
             shell("-lic")
             nodes = Array(nodes[tail...]) + nodes[..<tail]   // what the terminal resolves beats our guesses
         }
-        // claude: several installs may coexist (e.g. a stale /usr/local/bin/claude 1.x next to
-        // ~/.local/bin/claude 2.x). Pick the highest version, not the first on PATH.
-        var bestClaude: (path: String, label: String, version: [Int])? = nil
-        var seenClaude = Set<String>()
-        for (c, label) in claudes where seenClaude.insert(c).inserted {
-            let v = claudeVersion(c)
-            if bestClaude == nil || bestClaude!.version.lexicographicallyPrecedes(v) {
-                bestClaude = (c, label, v)
-            }
-        }
-        var r = Result(node: nil, claude: bestClaude?.path, source: "")
+        var r = Result(node: nil, claude: nil, source: "")
         var tried: [String] = []
         for (n, label) in nodes where !tried.contains(n) {
             tried.append(n)
             let major = nodeMajor(n)
-            if let major, major >= minNodeMajor { r.node = n; r.source = "node via \(label) v\(major)"; break }
+            if let major, major >= minNodeMajor { r.node = n; r.nodeVerified = true; r.source = "node via \(label) v\(major)"; break }
         }
         if r.node == nil, let first = nodes.first { r.node = first.0; r.source = "node via \(first.1) (version check failed)" }
-        if let b = bestClaude {
-            r.source += ", claude via \(b.label) v\(b.version.map(String.init).joined(separator: "."))"
+        // claude: several installs may coexist (e.g. a stale npm-global 1.x next to ~/.local/bin/claude 2.x). Pick the
+        // highest readable version, not the first on PATH; one whose version can't be read never beats one that can
+        // (ToolPick.bestClaude). The chosen node's dir goes on PATH for the check: an npm install is a
+        // `#!/usr/bin/env node` script, and Ned.app's own PATH (launchd) has no node — its `--version` printed nothing.
+        let nodeDir = r.node.map { ($0 as NSString).deletingLastPathComponent }
+        var cands: [ToolPick.ClaudeCandidate] = []
+        var seenClaude = Set<String>()
+        for (c, label) in claudes where seenClaude.insert(c).inserted {
+            let (v, why) = claudeVersion(c, nodeDir: nodeDir)
+            if let why { r.notes.append("claude --version failed for \(c): \(why)") }
+            cands.append(.init(path: c, label: label, version: v))
+        }
+        if let b = ToolPick.bestClaude(cands) {
+            r.claude = b.path
+            r.claudeVerified = b.verified
+            r.source += ", claude via \(b.label) " + (b.verified ? "v" + b.version.map(String.init).joined(separator: ".") : "(version unread)")
             if seenClaude.count > 1 { r.source += " (of \(seenClaude.count) installs)" }
         } else {
             r.source += ", claude via none"
@@ -517,9 +600,26 @@ enum ToolResolver {
         return Int(out.dropFirst().split(separator: ".").first ?? "")   // "v22.1.0" → 22
     }
 
-    /// "2.1.319 (Claude Code)" → [2, 1, 319]; [] when it cannot be read.
-    static func claudeVersion(_ claude: String) -> [Int] {
-        let out = run(claude, ["--version"], timeout: 5)
+    /// "2.1.319 (Claude Code)" → [2, 1, 319]; [] + the reason when it cannot be read. 10 s per try (was 5 s — a cold
+    /// start right after login could miss it), one retry after a timeout, `nodeDir` first on PATH (npm installs need node).
+    static func claudeVersion(_ claude: String, nodeDir: String?) -> (version: [Int], failure: String?) {
+        var env = ProcessInfo.processInfo.environment
+        let base = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        if let nodeDir { env["PATH"] = nodeDir + ":" + base }
+        env["NED_CHILD"] = "1"
+        var why = ""
+        for attempt in 1...2 {
+            let r = runDetailed(claude, ["--version"], timeout: 10, env: env)
+            let v = parseClaudeVersion(r.out)
+            if !v.isEmpty { return (v, nil) }
+            why = r.timedOut ? "timeout after 10s" : r.launchError ?? "exit \(r.status), output \(r.out.isEmpty && r.err.isEmpty ? "empty" : "\"\((r.out + r.err).trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))\"")"
+            if !r.timedOut || attempt == 2 { break }
+        }
+        return ([], why)
+    }
+
+    /// "2.1.319 (Claude Code)" → [2, 1, 319]; [] when the first token is not a dotted version.
+    static func parseClaudeVersion(_ out: String) -> [Int] {
         let token = out.split(whereSeparator: { $0 == " " || $0 == "\n" }).first ?? ""
         let parts = token.split(separator: ".").compactMap { Int($0) }
         return parts.count >= 2 ? parts : []
@@ -561,17 +661,36 @@ enum ToolResolver {
 
     /// stdout of a short-lived command, "" on failure or timeout.
     private static func run(_ exe: String, _ args: [String], timeout: TimeInterval) -> String {
+        let r = runDetailed(exe, args, timeout: timeout, env: nil)
+        return r.timedOut ? "" : r.out
+    }
+
+    struct RunResult { var out = ""; var err = ""; var status: Int32 = -1; var timedOut = false; var launchError: String? }
+
+    /// A short-lived command with stdout, stderr, exit status and whether it timed out (for logging why a check failed).
+    private static func runDetailed(_ exe: String, _ args: [String], timeout: TimeInterval, env: [String: String]?) -> RunResult {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
-        let out = Pipe()
+        if let env { p.environment = env }
+        let out = Pipe(), err = Pipe()
         p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
+        p.standardError = err
         p.standardInput = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return "" }
+        do { try p.run() } catch { return RunResult(launchError: "launch failed: \(error.localizedDescription)") }
+        // Drain both pipes while it runs (a full pipe would block the child until the timeout).
+        var outData = Data(), errData = Data()
+        let g = DispatchGroup()
+        g.enter(); DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); g.leave() }
+        g.enter(); DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); g.leave() }
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global().async { p.waitUntilExit(); done.signal() }
-        if done.wait(timeout: .now() + timeout) == .timedOut { p.terminate(); return "" }
-        return String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        if done.wait(timeout: .now() + timeout) == .timedOut {
+            p.terminate()
+            return RunResult(timedOut: true)
+        }
+        // Grandchildren may hold the pipes open after the exit: don't wait for EOF more than a moment.
+        _ = g.wait(timeout: .now() + 1)
+        return RunResult(out: String(data: outData, encoding: .utf8) ?? "", err: String(data: errData, encoding: .utf8) ?? "", status: p.terminationStatus)
     }
 }

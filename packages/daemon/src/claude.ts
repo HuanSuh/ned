@@ -4,7 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "./config.js";
 import { recordCost, type CostJob } from "./costs.js";
+import { claudeBin, noteClaudeOk, noteClaudeOutdated, outdatedOption, outdatedSkip } from "./claude-cli.js";
 import { log, NED_HOME } from "./paths.js";
+
+/** `claude` processes this daemon has running right now (GET /api/state `claude_running` — Ned.app waits for 0 before an automatic restart). */
+let running = 0;
+export function claudeRunning(): number {
+  return running;
+}
 
 export interface ClaudeRunResult {
   ok: boolean;
@@ -168,13 +175,20 @@ export async function runClaude(prompt: string, opts: ClaudeRunOptions, hooks: C
   const fast = !opts.isolated && (opts.fastStartup ?? fastStartupEnabled());
   const guard = fast && wantsConnectors(opts);
   let argv = buildClaudeArgs({ ...opts, fastStartup: fast });
-  let r = await spawnClaude(prompt, argv, opts.timeoutMs, guard, hooks);
+  const bin = claudeBin();
+  // Known-outdated CLI (src/claude-cli.ts): answer at once instead of hitting the same "unknown option" per source.
+  const skip = outdatedSkip(bin);
+  if (skip) return { ok: false, text: "", cost_usd: 0, num_turns: 0, duration_ms: 0, error: skip, argv };
+  let r = await spawnClaude(bin, prompt, argv, opts.timeoutMs, guard, hooks);
   if (r.noConnectors && !hooks.signal?.aborted) {
     fastStartupBroken = true;
     log(`claude -p: fast start-up came up without claude.ai connectors (${r.mcp_servers?.join(", ") || "no MCP servers"}) — falling back to full settings for this daemon run`);
     argv = buildClaudeArgs({ ...opts, fastStartup: false });
-    r = await spawnClaude(prompt, argv, opts.timeoutMs, false, hooks);
+    r = await spawnClaude(bin, prompt, argv, opts.timeoutMs, false, hooks);
   }
+  const old = r.ok ? null : outdatedOption(r.error);
+  if (old) r.error = `claude CLI 가 너무 오래됨 (${bin}: ${noteClaudeOutdated(bin, old)}) — ${(r.error ?? "").trim().slice(0, 200)}`;
+  else if (r.ok || r.cost_usd > 0 || r.session_id) noteClaudeOk(); // it parsed our argv and started a session
   if (opts.job && r.cost_usd > 0) recordCost(opts.job, r.cost_usd);
   const { noConnectors: _n, mcp_servers: _m, ...res } = r;
   return { ...res, argv };
@@ -192,13 +206,18 @@ interface SpawnResult extends ClaudeRunResult {
  * same fields as `--output-format json`, and the `system/init` line lists the MCP servers so a connector-less start can
  * be cut before the first API call. A server still `pending` at init counts as present (connectors attach late).
  */
-function spawnClaude(prompt: string, args: string[], timeoutMs: number | undefined, guardConnectors: boolean, hooks: ClaudeStreamHooks = {}): Promise<SpawnResult> {
+function spawnClaude(bin: string, prompt: string, args: string[], timeoutMs: number | undefined, guardConnectors: boolean, hooks: ClaudeStreamHooks = {}): Promise<SpawnResult> {
   return new Promise((resolve) => {
     const started = Date.now();
     // Long list answers (Slack items + all + watch channels) can exceed the CLI's default output cap and come back
     // cut off mid-JSON; ask for the model's full budget unless the user pinned their own.
     const env = { CLAUDE_CODE_MAX_OUTPUT_TOKENS: "32000", ...process.env, NED_CHILD: "1" };
-    const child = spawn("claude", args, { stdio: ["pipe", "pipe", "pipe"], env });
+    const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], env });
+    running++;
+    let counted = true;
+    const uncount = () => { if (counted) { counted = false; running--; } };
+    child.on("exit", uncount);
+    child.on("error", uncount);
     let buf = "";
     let lastText = "";
     let err = "";

@@ -157,8 +157,17 @@ in a window-less web view and passes if the dashboard load starts ≤ outro + 1 
 - **Tool cache**: the last node/claude that worked are kept in user defaults (`toolCache.node` / `toolCache.claude` /
   `toolCache.version`). If the cached node still passes `node --version` (≥ 18, 3 s timeout) it is used at once
   (`resolved … (cache hit, node v22, 0.1s)` in the log) and the slow `zsh -lic` / `zsh -lc` search runs in the
-  background; a different result only updates the cache (applies from the next restart). No/broken cache → the
-  full search as before. A fresh child is probed every 0.4 s until healthy (not only on the 5 s tick).
+  background. No/broken cache → the full search as before. A fresh child is probed every 0.4 s until healthy (not only on the 5 s tick).
+- **Choosing claude** (`Sources/Ned/ToolPick.swift`, pure): highest `claude --version` wins; a candidate whose version
+  can't be read always ranks after one whose version was read (10 s per check, one retry on timeout, the chosen node's dir
+  on PATH — an npm-global claude is a `#!/usr/bin/env node` script). Failure reasons go to the log (`tool search: claude
+  --version failed for … : timeout after 10s / exit 127 …`). A value whose version could not be read never replaces a cached
+  one (all checks failed → cache kept). The daemon gets the chosen path as `NED_CLAUDE_BIN` (it runs exactly that claude), and its
+  PATH starts with the chosen node / claude dirs (claude dir first when node's dir holds another claude).
+- **Applying a refresh**: when the background search leaves the cache naming another node / claude than the running child,
+  the daemon is restarted — after its in-flight claude runs end (`GET /api/state` `claude_running`, polled every 15 s, ≤ 10 min),
+  once per (node, claude) pair (no loops), never for an adopted external daemon.
+  Checks: `bash scripts/check-tool-pick.sh` (swiftc + `selftest/toolpick/main.swift`, no app launch; also run by `pnpm test`).
 - **Boot screen** (dashboard window, `Sources/Ned/BootScreen.swift`): the persona's mark draws in, light sweeps
   across it, Ned gets a faint web; steps 도구 찾는 중 → 데몬 시작 → 연결 확인 → 대시보드 로드 + status line + elapsed,
   pushed every 0.5 s via `nedBoot(step, text, elapsed, failed)` — fire-and-forget: the switch never waits on a JS

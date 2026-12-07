@@ -44,6 +44,7 @@ const cfg = (over: Partial<typeof DEFAULT_CONFIG["sources"]> = {}, team = "") =>
 const VALID = '  1) ABC "Ned Local Signing"\n     1 valid identities found\n';
 const stub = (o: Partial<Deps> = {}): Deps => ({
   probeMcp: async () => servers(),
+  claudeCli: async () => ({ status: "ok", path: "/Users/me/.local/bin/claude", version: "2.1.0", min: "2.0.0" }),
   ghAuth: async () => true,
   identities: async () => VALID,
   sleep: async () => {},
