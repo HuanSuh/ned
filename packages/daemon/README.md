@@ -283,7 +283,7 @@ null 이면 `agenda_refresh_minutes`(기본 60), 1..1440)가 지난 소스만 �
 
 | Method | Path | 설명 |
 |---|---|---|
-| GET | `/api/state` | `state.json` (sessions, attention, last_briefing, …). 세션마다 `can_reply`: 그 세션의 훅 이벤트에 `orca_pane`/`orca_tab` 이 있었나(= Ned 가 Orca 터미널로 답을 보낼 수 있나 — 지금 열려 있는지는 전송 때 409), `notification_type`: 대기를 만든 Notification 의 종류(다른 상태 이벤트에 null — `inReplyDialog` = waiting + permission_prompt/elicitation_dialog) |
+| GET | `/api/state` | `state.json` (sessions, attention, last_briefing, …) + `claude_cli`(claude CLI 가 너무 오래됐을 때만, 아니면 null — 아래 "claude CLI 가 너무 오래됨")·`claude_running`(진행 중 claude 수). 세션마다 `can_reply`: 그 세션의 훅 이벤트에 `orca_pane`/`orca_tab` 이 있었나(= Ned 가 Orca 터미널로 답을 보낼 수 있나 — 지금 열려 있는지는 전송 때 409), `notification_type`: 대기를 만든 Notification 의 종류(다른 상태 이벤트에 null — `inReplyDialog` = waiting + permission_prompt/elicitation_dialog) |
 | GET | `/api/events?days=2` | 최근 N일의 훅 이벤트 (오래된 것부터) |
 | GET | `/api/briefings?limit=30` | 브리핑 히스토리 (최신 먼저) |
 | GET | `/api/feed` | 데스크톱 펫(Ned.app) 메시지 피드 `{items, pet, quiet, persona, quick_replies, session_send}` — `src/feed.ts`. `quick_replies` = `dashboard.session_quick_replies`, `session_send` = `actions.session_send`(펫 말풍선의 세션에 답하기). 통신기 메시지 탭(`chat-core.js buildFeed`)과 같은 입력·규칙(열린 attention, 24h 안 UPDATE 브리핑 headline, 내 답 이후 새 답글이 있는 Slack 스레드 — 소스 slack 이 꺼지면 빠짐, 같은 url 은 한 번), 최신순. 각 항목 `key`·`kind`·`title`·`detail`·`url`·`ts` + `pet_kind`(`pet.messages` 토글: email→mail, thread→slack, other→null=항상) + `deep`(링크 열기 규칙의 앱 딥링크). 브라우저 전용 chatNotes 는 없음. `test/feed-shared.test.ts` 가 같은 fixture 로 buildFeed 와 key·kind 순서를 비교 |
@@ -316,7 +316,7 @@ null 이면 `agenda_refresh_minutes`(기본 60), 1..1440)가 지난 소스만 �
 | GET | `/api/history?source=&days=7&q=&channel=&limit=200` | 수집 이력 한 소스(`slack\|mail\|jira\|github\|calendar`, 아니면 400): `ts` 가 `days`(1~90) 안인 레코드 최신순 최대 200 → `{source, days, total, items: [{key, source, ts, first_seen, last_seen, current, title, detail, url, channel?, state, item}]}`. `current` = 지금 카드에 있음(Slack: 표시 구간 안 또는 열린 요청, 메일: 표시 구간 안, Jira·GitHub: `open` 이고 agenda 목록에 있음, 캘린더: agenda 목록에 있음). `q` 는 공백으로 나눈 토큰이 제목·상세에 모두 있어야(대소문자 무시), `channel` 은 Slack 채널(팔로업 행 포함) |
 | GET | `/api/history/status` | `{enabled, display, sources: {<src>: {keep_days, recording, count, days, bytes, oldest, newest}}, collect: {slack\|mail: {last_ok_at, last_full_at, full_hours, next: {full, reason, since}}}, last_prune_day, overlap_minutes, full_rescan_hours}` |
 | GET | `/api/archive/status` | Obsidian 아카이브 상태 `{ enabled, vault, folder, check: {ok, obsidian, path, error?} \| null, today_rel, today_url (obsidian://, 파일 있을 때), last_write_at, last_write_path, last_error, last_error_at, last_embed: {day, result}, pending_days }` — 아래 "Obsidian 아카이브" |
-| GET | `/api/setup?refresh=1` | 시작하기 점검(위 "시작하기") `{checked_at, sources: [{key, label, via: connector\|mcp\|gh, status: connected\|needs-auth\|not-connected\|pending\|error, detail?, fix?: {text, url?, command?}}], slack_team_id: {status: ok\|missing\|n/a, value}, signing: {status: ok\|untrusted\|missing\|error, identity, command, detail?}, complete, onboarding: {dismissed_at}}` — 켠 소스만. (sources, 팀 ID) 가 같으면 1분 캐시(동시 요청은 한 번만 띄움), `refresh=1` 은 새로 |
+| GET | `/api/setup?refresh=1` | 시작하기 점검(위 "시작하기") `{checked_at, sources: [{key, label, via: connector\|mcp\|gh, status: connected\|needs-auth\|not-connected\|pending\|error, detail?, fix?: {text, url?, command?}}], slack_team_id: {status: ok\|missing\|n/a, value}, signing: {status: ok\|untrusted\|missing\|error, identity, command, detail?}, claude_cli: {status: ok\|outdated\|missing\|unknown, path, version, min, reason?, fix?}, complete, onboarding: {dismissed_at}}` — 켠 소스만. (sources, 팀 ID) 가 같으면 1분 캐시(동시 요청은 한 번만 띄움), `refresh=1` 은 새로 |
 | POST | `/api/setup/dismiss` | `{dismissed?: boolean}`(기본 true) → `{onboarding: {dismissed_at}}` — 시작하기 창이 저절로 뜨지 않게. `~/.ned/onboarding.json`(config.yaml 아님), false 면 지움 |
 | GET | `/api/update/status` | 자동 업데이트 상태 `{auto: config.updates, last_check_at, next_check_at, attempt: {at, result, from, to, log, fail_line} \| null, running, quiet_now, update_available}` — 확인을 돌리지 않음 |
 | POST | `/api/update/install` | 지금 업데이트: 새로 확인 → 새 버전이면 self-update.sh 시작 → 202 `{started, reason, check, status}`, 아니면 409(`reason`: 새 버전 없음 / 이미 업데이트 중) |
@@ -673,8 +673,25 @@ detail `이력 · M/D · …`, `tab: home` / `anchor: card:<slack|mail|jira|gh|c
 | `NED_SEND_DRY_RUN` | (unset) | `1` 이면 `POST /api/send` 의 커넥터·gh 액션(Slack/Gmail/Jira/GitHub/Calendar)이 `claude` argv·프롬프트만 로그에 남기고 실행하지 않는다 |
 | `NED_NOTIFY` | (unset) | Ned.app 이 데몬을 띄울 때 `app` 으로 설정한다. `config.notify: auto` 이면 이때 osascript 배너를 띄우지 않는다 (알림은 Ned.app 이 `state.json` 을 보고 직접 보낸다) |
 | `NED_CHILD` | — | 데몬이 띄운 `claude -p` 자식에 `1` 로 설정됨 (훅이 자기 자신을 관찰하지 않도록 쓸 수 있음) |
+| `NED_CLAUDE_BIN` | (unset) | 데몬이 실행할 claude 의 절대 경로. Ned.app 이 버전으로 고른 claude 를 넣는다. 없거나 실행 불가면 `PATH` 의 첫 `claude` (아래) |
 
-`claude` 바이너리는 `PATH` 에서 찾는다. 보통은 Ned.app 이 데몬을 자식 프로세스로 띄우며 `node`/`claude` 위치를 로그인 셸에서 찾아 `PATH` 에 넣는다 (`apps/menubar/README.md`).
+`claude` 바이너리: `NED_CLAUDE_BIN`(실행 가능한 파일일 때) → 아니면 `PATH` 의 첫 `claude` (`src/claude-cli.ts` `claudeBin`, runClaude·시작하기 점검이 같은 경로).
+보통은 Ned.app 이 데몬을 자식 프로세스로 띄우며 `node`/`claude` 를 로그인 셸에서 찾아(claude 는 버전이 가장 높은 것) `NED_CLAUDE_BIN` 과 `PATH` 에 넣는다 (`apps/menubar/README.md`).
+
+### claude CLI 가 너무 오래됨 (`src/claude-cli.ts`)
+
+옛 claude(예: npm 전역 1.x)는 Ned 가 넘기는 `--tools` 등을 몰라 `error: unknown option '--tools'` 로 끝난다 — 이걸 일반 실패와 구분한다.
+- 감지(`outdatedFromRun`, 셋 다일 때만): (a) `system/init`·`result` 줄을 하나도 못 받음 (b) exit ≠ 0 (c) **stderr** 에 줄 머리 앵커
+  `/^error: unknown (option|command) /m`(commander 의 오류 그대로 — `is_error` result 본문이나 줄 중간 경고의 "unknown option" 은 아님).
+  runClaude·시작하기 probe 둘 다 → 그 바이너리를 outdated 로 기록(경로·이유·처음/마지막 시각, 버전은
+  `claude --version` 을 바이너리(realpath+mtime+size)마다 한 번 읽어 캐시). 데몬 시작 때도 `checkClaudeCli()` 가 `claude --version` 을 읽어
+  `MIN_CLAUDE_VERSION`(2.0.0) 미만이면 바로 outdated(`NED_NO_LLM=1` 이면 안 함). 로그 `claude CLI outdated: …` / `claude CLI: <경로> v<버전> (ok, NED_CLAUDE_BIN, need ≥ 2.0.0)`.
+- 억제: outdated 인 동안 같은 바이너리는 `OUTDATED_SKIP_MS`(10분)에 한 번만 실제로 띄우고, 나머지 runClaude 는 spawn 없이 바로
+  `{ok:false, error:"claude CLI 가 너무 오래됨 (…) — 실행 건너뜀"}` — 한 사이클의 소스들이 같은 오류를 반복하지 않는다. 바이너리 파일이 바뀌면(업데이트·다른 설치) 바로 다시 시도.
+- 해제: runClaude 에 init/result 줄이 오거나 시작하기 probe 가 init 줄을 받으면 지움. 버전 기준 outdated 는 다시 읽은 버전이 최소 이상이면 지움.
+- 노출: `GET /api/state` 의 `claude_cli`(outdated 일 때만 `{status:"outdated", path, version, min, reason, detected_at, last_at, skipped, fix}`, 아니면 null)와
+  `claude_running`(진행 중 claude 프로세스 수 — runClaude·시작하기 probe 포함, Ned.app 이 자동 재시작 전에 0 을 기다림). `GET /api/setup` 의 `claude_cli`(`status: ok|outdated|missing|unknown`)는
+  1분 캐시 결과 위에 데몬의 현재 표시를 덮어 쓴다. outdated·missing 이면 `complete: false`. 대시보드: 홈 상단 한 줄(`public/app/features/claudecli.js`)·시작하기 맨 위 "claude CLI".
 
 ## `claude -p` 빠른 시작 (`config.claude_fast_startup`, 기본 켬)
 

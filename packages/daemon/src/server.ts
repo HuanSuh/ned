@@ -25,7 +25,9 @@ import { buildFeed } from "./feed.js";
 import { log } from "./paths.js";
 import { listOutputs, outputFile, readOutput } from "./outputs.js";
 import { checkVault } from "./vault.js";
-import { readOnboarding, setOnboardingDismissed, setupCheck } from "./setup-check.js";
+import { readOnboarding, setOnboardingDismissed, setupCheck, withLiveClaudeCli } from "./setup-check.js";
+import { claudeCliOutdated } from "./claude-cli.js";
+import { claudeRunning } from "./claude.js";
 import { updateCheck } from "./update-check.js";
 import { installNow, recordCheck, updateStatus } from "./self-update.js";
 import { readSourceReviewed, readState, readUpdateBadge, writeState } from "./state.js";
@@ -162,7 +164,9 @@ export function startServer(getConfig: () => NedConfig): void {
   app.get("/api/state", (c) => {
     if (c.req.query("visible") === "1") noteActivity();
     const sch = schedulerStatus(loadConfig());
-    return c.json({ ...readState(), build_id: BUILD_ID, quiet_schedule: sch.quiet, idle: sch.idle });
+    // claude_cli: non-null only while the claude CLI is marked too old (src/claude-cli.ts) — home line + 시작하기.
+    // claude_running: claude processes in flight — Ned.app waits for 0 before an automatic restart.
+    return c.json({ ...readState(), build_id: BUILD_ID, quiet_schedule: sch.quiet, idle: sch.idle, claude_cli: claudeCliOutdated(), claude_running: claudeRunning() });
   });
   // Dashboard activity ping (input / focus, ≤ once a minute): ends idle mode right away.
   app.post("/api/activity", (c) => {
@@ -551,7 +555,7 @@ export function startServer(getConfig: () => NedConfig): void {
   // 시작하기 (src/setup-check.ts): per-source connector / gh status, Slack 팀 ID, code signing — cached 1 min, ?refresh=1 forces.
   app.get("/api/setup", async (c) => {
     const r = await setupCheck(loadConfig(), { refresh: c.req.query("refresh") === "1" });
-    return c.json({ ...r, onboarding: readOnboarding() });
+    return c.json({ ...withLiveClaudeCli(r, claudeCliOutdated()), onboarding: readOnboarding() });
   });
   app.post("/api/setup/dismiss", async (c) => {
     const { dismissed } = (await readBody(c)) as { dismissed?: unknown };

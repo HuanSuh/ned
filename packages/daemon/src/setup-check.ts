@@ -11,6 +11,7 @@ import { spawn, execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { buildClaudeArgs, fastStartupEnabled, llmDisabled } from "./claude.js";
+import { checkClaudeCli, claudeBin, formatClaudeCli, MIN_CLAUDE_VERSION, noteClaudeOk, noteClaudeOutdated, outdatedFromRun, trackClaudeProcess, type ClaudeCliView } from "./claude-cli.js";
 import type { NedConfig } from "./config.js";
 import { NED_HOME, readJson, writeJsonAtomic } from "./paths.js";
 import { REPO_ROOT } from "./vault.js";
@@ -53,6 +54,8 @@ export interface SetupCheck {
   slack_team_id: { status: "ok" | "missing" | "n/a"; value: string };
   signing: { status: "ok" | "untrusted" | "missing" | "error"; identity: string; command: string; detail?: string };
   /** Every item above is fine (sources connected, team id set when Slack is on, signing ok). */
+  /** The claude CLI the daemon runs (src/claude-cli.ts): outdated = too old for Ned's flags; GET /api/setup merges the live mark. */
+  claude_cli: ClaudeCliView;
   complete: boolean;
 }
 
@@ -91,6 +94,8 @@ export function fixFor(via: SourceCheck["via"], status: CheckStatus): SourceChec
 export interface SetupDeps {
   /** MCP servers from one probe run; throws on failure (spawn error, timeout, no init line). */
   probeMcp: (fast: boolean) => Promise<McpServer[]>;
+  /** `claude --version` of the binary the daemon runs vs MIN_CLAUDE_VERSION (src/claude-cli.ts checkClaudeCli). */
+  claudeCli: () => Promise<ClaudeCliView>;
   /** `gh auth status`: exit 0 → true; gh missing → null. */
   ghAuth: () => Promise<boolean | null>;
   /** `security find-identity -p codesigning` stdout; `valid` = with -v. */
@@ -102,13 +107,15 @@ export interface SetupDeps {
 const PROBE_TIMEOUT_MS = 90_000;
 
 /** Spawn `claude -p` like runClaude does (same binary on PATH, same env), read to the init line, kill. */
-function probeMcp(fast: boolean): Promise<McpServer[]> {
+export function probeMcp(fast: boolean): Promise<McpServer[]> {
   if (llmDisabled()) return Promise.reject(new Error("NED_NO_LLM=1 — claude 를 띄우지 않음"));
   return new Promise((resolve, reject) => {
     const args = buildClaudeArgs({ allowedTools: [], maxTurns: 1, fastStartup: fast });
     const env = { ...process.env, NED_CHILD: "1" };
-    const child = spawn("claude", args, { stdio: ["pipe", "pipe", "pipe"], env });
-    let buf = "", err = "", done = false;
+    const bin = claudeBin();
+    const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], env });
+    trackClaudeProcess(child); // counts toward claude_running like runClaude's
+    let buf = "", err = "", done = false, sawStream = false;
     const finish = (e: Error | null, v?: McpServer[]) => {
       if (done) return;
       done = true;
@@ -129,14 +136,21 @@ function probeMcp(fast: boolean): Promise<McpServer[]> {
         const line = buf.slice(0, i);
         buf = buf.slice(i + 1);
         const servers = parseInitLine(line);
-        if (servers) return finish(null, servers);
+        if (servers) {
+          noteClaudeOk(); // the CLI took our argv and started: whatever was marked outdated is not
+          return finish(null, servers);
+        }
         // Never let it reach the model: anything past init without an init line is an unexpected CLI.
-        if (/^\{"type":"(assistant|result)"/.test(line)) return finish(new Error("claude 출력에 system/init 줄이 없음"));
+        if (/^\{"type":"(assistant|result)"/.test(line)) { sawStream = true; return finish(new Error("claude 출력에 system/init 줄이 없음")); }
       }
     });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (d: string) => (err += d));
-    child.on("close", (code) => finish(new Error(err.trim().slice(0, 300) || `claude exit ${code} (system/init 없음)`)));
+    child.on("close", (code) => {
+      const old = done ? null : outdatedFromRun({ sawStream, exitCode: code, stderr: err });
+      if (old) noteClaudeOutdated(bin, old);
+      finish(new Error(old ? `claude CLI 가 너무 오래됨 (${bin}: unknown option '${old}', 필요 ≥ ${MIN_CLAUDE_VERSION})` : err.trim().slice(0, 300) || `claude exit ${code} (system/init 없음)`));
+    });
     child.stdin.end("ok");
   });
 }
@@ -151,6 +165,7 @@ const run = (cmd: string, args: string[]) =>
 
 const defaultDeps = (): SetupDeps => ({
   probeMcp,
+  claudeCli: () => (llmDisabled() ? Promise.resolve<ClaudeCliView>({ status: "unknown", path: null, version: null, min: MIN_CLAUDE_VERSION }) : checkClaudeCli()),
   ghAuth: async () => { const r = await run("gh", ["auth", "status"]); return r.missing ? null : r.code === 0; },
   identities: async (valid) => (await run("security", ["find-identity", ...(valid ? ["-v"] : []), "-p", "codesigning"])).out,
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -208,8 +223,29 @@ export async function runSetupCheck(cfg: NedConfig, d: SetupDeps = deps()): Prom
     signing = { status: "error", identity: SIGN_IDENTITY, command, detail: String((e as Error).message ?? e) };
   }
 
-  const complete = sources.every((s) => s.status === "connected") && slack_team_id.status !== "missing" && signing.status === "ok";
-  return { checked_at: Date.now(), sources, slack_team_id, signing, complete };
+  const claude_cli = await d.claudeCli();
+  const parts = { sources, slack_team_id, signing, claude_cli };
+  return { checked_at: Date.now(), ...parts, complete: setupComplete(parts) };
+}
+
+/** 시작하기 "모두 준비됨": sources connected, team id set when Slack is on, signing ok, claude CLI not outdated / missing. */
+export function setupComplete(r: Pick<SetupCheck, "sources" | "slack_team_id" | "signing" | "claude_cli">): boolean {
+  return r.sources.every((s) => s.status === "connected") && r.slack_team_id.status !== "missing" && r.signing.status === "ok" && claudeCliReady(r.claude_cli);
+}
+
+/** outdated / missing block 시작하기's "모두 준비됨"; unknown (not checked, unreadable) does not. */
+export const claudeCliReady = (v: ClaudeCliView): boolean => v.status !== "outdated" && v.status !== "missing";
+
+/** GET /api/setup: the cached check with the daemon's live claude CLI mark laid over it (an outdated run since, or fixed since). */
+export function withLiveClaudeCli(r: SetupCheck, live: ClaudeCliView | null): SetupCheck {
+  let claude_cli: ClaudeCliView;
+  if (live) claude_cli = live;
+  else if (r.claude_cli.status === "outdated") {
+    // The cached check said outdated but the daemon's mark is gone (a run went through): show it as ok now.
+    claude_cli = { status: "ok", path: r.claude_cli.path, version: null, min: r.claude_cli.min };
+  } else return r;
+  const next = { ...r, claude_cli };
+  return { ...next, complete: setupComplete(next) };
 }
 
 // ---------------------------------------------------------------- cache (GET /api/setup)
@@ -263,6 +299,7 @@ export function formatSetupCheck(r: SetupCheck): string {
   const sg = r.signing;
   lines.push(sg.status === "ok" ? `✓ 코드 서명          ${sg.identity}`
     : `✗ 코드 서명          ${sg.status === "untrusted" ? "인증서가 있지만 신뢰 안 됨" : sg.status === "missing" ? "없음 (ad-hoc)" : `확인 실패${sg.detail ? ` (${sg.detail})` : ""}`} → \`${sg.command}\` 후 /ned:install (다음 설치부터)`);
+  if (r.claude_cli) lines.push(formatClaudeCli(r.claude_cli));
   lines.push(r.complete ? "모두 준비됨." : "준비 안 된 항목이 있음.");
   return lines.join("\n");
 }

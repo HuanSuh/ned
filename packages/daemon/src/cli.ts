@@ -13,6 +13,8 @@ import { EVENTS_DIR, STATE_PATH, ensureDirs, localDay, log } from "./paths.js";
 import { startServer } from "./server.js";
 import { readState, writeState } from "./state.js";
 import { formatSetupCheck, runSetupCheck } from "./setup-check.js";
+import { checkClaudeCli } from "./claude-cli.js";
+import { llmDisabled } from "./claude.js";
 
 const [, , cmd = "run", ...rest] = process.argv;
 const flag = (f: string) => rest.includes(f);
@@ -27,6 +29,11 @@ async function main(): Promise<void> {
       log(`ned daemon starting (pid ${process.pid}, heartbeat ${cfg.heartbeat_minutes}m, signals every ${cfg.signal_check_minutes}m)`);
       startServer(getConfig);
       refreshSessions(cfg);
+      // Which claude, which version (src/claude-cli.ts): below MIN_CLAUDE_VERSION it shows on 홈 / 시작하기 right away.
+      if (!llmDisabled()) {
+        // "NED_CLAUDE_BIN" only when that is what claudeBin() actually picked (unset / not executable → PATH).
+        void checkClaudeCli().then((v) => log(`claude CLI: ${v.path ?? "not found"} v${v.version ?? "?"} (${v.status}, ${v.path && v.path === process.env.NED_CLAUDE_BIN ? "NED_CLAUDE_BIN" : "PATH"}, need ≥ ${v.min})`));
+      }
 
       // Cheap session refresh whenever an events file changes.
       fs.watch(EVENTS_DIR, { persistent: true }, () => {

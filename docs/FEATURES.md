@@ -9,21 +9,21 @@ Ned = 에이전트 세션·업무 신호(Slack·메일·캘린더·Jira·GitHub�
 - **홈**: 일정(일/주, ＋·드래그로 만들기, ⋯ 응답), 할 일(NED 액션·개인, n 입력), 소스 카드(메일·Jira·Slack·GitHub — `확인 필요 | 전체`, 이력, ↻ 갱신), 팔로업 카드(멘션 없는 채널 요약).
 - **인박스**: 우선·기타·기록(브리핑) 탭 + 장비실(세션), o 원문. **타임라인**: 시간순.
 - **순찰/브리핑**: "지금 점검"(r) = 소스 갱신 → 판단 → 알림. 자동 순찰 `heartbeat_minutes`(무변경 건너뜀), 아침 브리핑 `briefing_time`.
-- **맡긴 일**(`responsibilities`, ≤5, 설정 → 맡긴 일): 책임마다 순찰이 순조·주의·막힘 + 한 줄 평가 → 홈 위 띠. 막혀서 내 몫이면 할 일에도.
-- **야간·유휴 감속**: 조용한 시간·유휴(`idle_schedule`)엔 자동 실행 감속·정지(`quiet_schedule.mode` normal/slow/pause), 수동은 즉시.
-- **통신기 "Ned Net"**(⌘J): "대화" 탭 = 질문(읽기 전용; `actions.chat_write` 면 쓰기 확인 카드 — Slack 은 붙인 링크·읽은 스레드도, @멘션·외부 배지, 하루 상한 `actions.chat_write_daily_limit`; `actions.chat_session_create` 면 새 세션; 정리는 노트로; 답의 표는 표로·TSV 복사), "메시지" 탭 = 새 알림·브리핑·새 Slack 답글(→ 그 항목).
-- **답장 초안 ✎**: 초안 3개 → 복사/열기/보내기(Slack·메일·Jira 는 미답 질문별 1:1 답). 쓰기는 켠 것만(`actions.*` — gmail_draft·session_send 기본 켬, Jira·GitHub·캘린더는 ⋯). **세션에 답하기**: 대기 세션 행·펫 말풍선의 빠른 답(`dashboard.session_quick_replies`)·한 줄 입력 → Orca 터미널.
-- **확인 완료 ✓**: 접음(새 변경 시 다시 열림). Slack 은 내 답글·해제 이모지(`filters.slack.ack_reactions`)면 자동 해제.
+- **맡긴 일**(`responsibilities`, ≤5): 책임마다 순찰이 순조·주의·막힘 + 한 줄 평가 → 홈 위 띠. 막혀서 내 몫이면 할 일에도.
+- **야간·유휴 감속**: 조용한 시간·유휴(`idle_schedule`)엔 자동 실행 감속·정지(`quiet_schedule.mode`), 수동은 즉시.
+- **통신기 "Ned Net"**(⌘J): "대화" 탭 = 질문(읽기 전용; `actions.chat_write` 면 쓰기 확인 카드 — Slack 은 붙인 링크·읽은 스레드도, @멘션·외부 배지, 하루 상한 `actions.chat_write_daily_limit`; `actions.chat_session_create` 면 새 세션; 정리는 노트로; 표는 TSV 복사), "메시지" 탭 = 새 알림·브리핑·새 Slack 답글.
+- **답장 초안 ✎**: 초안 3개 → 복사/열기/보내기(미답 질문별 답). 쓰기는 켠 것만(`actions.*` — gmail_draft·session_send 기본 켬, Jira·GitHub·캘린더는 ⋯). **세션에 답하기**: 세션 행·펫의 빠른 답(`dashboard.session_quick_replies`)·한 줄 입력 → Orca 터미널.
+- **확인 완료 ✓**: 접음(변경 시 다시 열림). Slack 은 내 답글·해제 이모지(`filters.slack.ack_reactions`)면 자동 해제.
 - **Gmail 읽음 표시**(`actions.gmail_mark_read`): 메일 ✓ = Gmail 읽음.
 - **보내기 규칙**(`actions.rules`): 대상별 허용·확인 후·금지(첫 일치). 보내기 전 자동 검토 `actions.review`.
 - **아카이브(Obsidian)**: 볼트 `archive.vault` + `archive.enabled` → 매일 `<archive.folder>/Daily/…/날짜.md`, `archive.daily_embed`.
-- **수집 이력**: 소스별 보관(`history.keep_days.*`), 증분 수집(Slack 재검색 창 `history.collect.slack_hours`), 표시 구간(`history.display.*`).
+- **수집 이력**: 소스별 보관(`history.keep_days.*`), Slack 재검색 창 `history.collect.slack_hours`, 표시 구간(`history.display.*`).
 - **링크 열기**: Slack·Figma·Notion 링크는 앱으로(`dashboard.open_links_in_app`).
 - **설치**: 플러그인 `ned@ned`→`/ned:install`(업데이트 `/plugin update ned`→`/ned:install`), MCP `/mcp`.
 - **Ned.app 메뉴**: 상태·대시보드·설정·업데이트(`updates.*`: 설정 → 앱).
-- **시작하기**: 커넥터·자동 실행·서명 점검.
+- **시작하기**: claude CLI·커넥터·자동 실행·서명 점검. claude CLI 가 옛 버전이면 수집이 멈춤 → 홈 ⚠ 줄, 옛 설치 제거·Ned 재시작.
 - **데스크톱 펫**(외형 `pet.enabled`, 끔): 늘 떠 있는 Ned, 테두리 색 = 상태, 새 소식 말풍선(`pet.messages.*`).
-- **설정**(하단 "저장"): 외형(테마 `dashboard.theme`, 카드 배치·잠금 `dashboard.locked`, 팔로업 별도 카드 `dashboard.watch_cards`, 링크 열기) · 소스(`sources.*`, Slack 팔로업·제외 채널·해제 이모지·그룹 멘션 `filters.slack.*`, Jira 제외 `filters.jira.exclude_projects`) · 알림(`notifications.*`, 조용한 시간 `quiet_hours`) · 순찰 주기(위 순찰·감속 키, `signal_check_minutes`, `agenda_refresh_minutes`, `agenda_source_minutes.*`) · 쓰기 액션(`actions.*`, 말투 `reply_tone`·`reply_tone_by_source.*`, 오늘 한 액션) · 수집·보관(`history.*`) · 아카이브(`archive.*`) · Claude(`claude_model`, `claude_max_turns`, 하루 상한 `agenda_daily_budget_usd`).
+- **설정**(하단 "저장"): 외형(테마 `dashboard.theme`, 배치 잠금 `dashboard.locked`, 팔로업 카드 `dashboard.watch_cards`) · 소스(`sources.*`, Slack 팔로업·제외·해제 이모지·그룹 멘션 `filters.slack.*`, Jira 제외 `filters.jira.exclude_projects`) · 알림(`notifications.*`, `quiet_hours`) · 순찰 주기(위 키, `signal_check_minutes`, `agenda_refresh_minutes`, `agenda_source_minutes.*`) · 쓰기 액션(`actions.*`, 말투 `reply_tone`·`reply_tone_by_source.*`) · 수집·보관(`history.*`) · 아카이브(`archive.*`) · Claude(`claude_model`, `claude_max_turns`, 하루 상한 `agenda_daily_budget_usd`).
 
 ## 상세
 
@@ -298,7 +298,9 @@ Ned = 에이전트 세션·업무 신호(Slack·메일·캘린더·Jira·GitHub�
 - 후속(이번에 없음): 보내기(`/api/send`)·초안·세션 만들기 같은 쓰기 도구, 서버→클라이언트 알림(SSE), 다른 포트 자동 반영.
 
 ### 시작하기 — 첫 실행 점검
-- 보여 주는 것: "시작하기" 창 — 소스 연결(설정에서 켠 소스만: Slack·Gmail·Google Calendar·Jira(Atlassian) 커넥터, GitHub `gh`, Sentry MCP) 상태 칩 연결됨/인증 필요/연결 안 됨/연결 중/확인 실패 + 할 일("claude.ai 에서 연결" → https://claude.ai/settings/connectors, `gh auth login`), Slack 팀 ID 입력·저장(`dashboard.slack_team_id`, Slack 소스가 켜졌을 때), 자동 실행(Login Item) 토글, 코드 서명 상태 + 실행할 명령(`bash …/scripts/make-signing-cert.sh` — 다음 `/ned:install` 부터 적용).
+- 보여 주는 것: "시작하기" 창 — 소스 연결(설정에서 켠 소스만: Slack·Gmail·Google Calendar·Jira(Atlassian) 커넥터, GitHub `gh`, Sentry MCP) 상태 칩 연결됨/인증 필요/연결 안 됨/연결 중/확인 실패 + 할 일("claude.ai 에서 연결" → https://claude.ai/settings/connectors, `gh auth login`), Slack 팀 ID 입력·저장(`dashboard.slack_team_id`, Slack 소스가 켜졌을 때), 자동 실행(Login Item) 토글, 코드 서명 상태 + 실행할 명령(`bash …/scripts/make-signing-cert.sh` — 다음 `/ned:install` 부터 적용). 맨 위 **claude CLI** 줄: 데몬이 실행하는 claude 경로·버전 칩 정상/너무 오래됨/없음/확인 못 함 — 너무 오래됨·없음이면 "모두 준비됨" 이 아니다.
+- **claude CLI 가 너무 오래됨**: claude 가 여러 개 깔려 옛 것(예: npm 전역 1.x)이 실행되면 Ned 가 넘기는 옵션(`--tools` 등)을 몰라 모든 수집·점검이 실패한다. 데몬은 claude 가 시작 줄 없이 실패(exit ≠ 0)하고 stderr 가 `error: unknown option`/`unknown command` 로 시작하는 줄을 남기면 일반 실패와 구분해 "너무 오래됨" 으로 기록(경로·`claude --version`·처음/마지막 시각)하고, 데몬 시작 때도 `claude --version` 이 최소 버전(2.0.0) 미만이면 바로 기록한다. 홈 상단 한 줄("⚠ claude CLI 가 너무 오래됨 — <경로> v<버전>, 필요 ≥ 2.0.0 …")과 시작하기에 보이고, 해결 = 옛 설치 제거 또는 Ned 재시작. 그동안 같은 claude 는 10분에 한 번만 실제로 띄우고 나머지 실행은 바로 실패로 돌려준다(소스마다 같은 오류 반복 안 함; 파일이 바뀌면 바로 다시 시도). 정상 실행이 한 번 되면 저절로 사라진다. 데이터: `GET /api/state` 의 `claude_cli`(너무 오래됐을 때만, 아니면 null)·`claude_running`(진행 중 claude 수), `GET /api/setup` 의 `claude_cli`.
+- **Ned.app 의 claude 고르기**: 후보 중 버전을 읽은 것 중 가장 높은 것(버전을 못 읽은 후보는 늘 뒤), 모든 후보의 버전 확인이 실패하면 캐시(마지막으로 확인된 값)를 그대로 둔다. 고른 경로를 데몬에 `NED_CLAUDE_BIN` 으로 넘겨 데몬은 그 claude 만 실행하고, 데몬 PATH 에서도 고른 claude 의 폴더가 앞에 온다. 실행 뒤 백그라운드 재검색이 다른 claude/node 를 찾으면(버전 확인된 것) 다음 재시작을 기다리지 않고 진행 중 claude 실행이 끝나길 기다렸다가(최대 10분) 데몬을 다시 띄운다(같은 값으로는 한 번만). 버전 확인 실패 사유는 `~/.ned/logs/app-daemon.log` 의 "tool search:" 줄.
 - 데이터: `GET /api/setup`(1분 캐시, "다시 확인" = `?refresh=1`) — claude 를 한 번 띄워 시작 줄(system/init)의 커넥터 상태만 읽고 바로 끈다(모델 호출·비용 없음; `claude mcp list` 는 인증 필요를 연결됨으로 보여서 안 씀). GitHub 은 `gh auth status`, 서명은 `security find-identity -v -p codesigning`. 닫음은 `POST /api/setup/dismiss` → `~/.ned/onboarding.json`(설정 아님). 자동 실행은 Ned.app 만 알 수 있어 앱 창에서만 토글(브라우저로 연 대시보드는 "Ned.app 창의 대시보드 설정 → 앱(Ned.app) 에서" 안내). CLI: `node dist/cli.js setup-check [--json]`.
 - 언제: 대시보드를 처음 열 때 준비 안 된 항목이 있고 아직 닫은 적이 없으면 저절로 뜬다. 닫으면(✕·닫기·Esc) 다시 안 뜨고, 설정 상단 "시작하기" 버튼으로 언제든 다시 연다.
 
@@ -456,7 +458,7 @@ Ned = 에이전트 세션·업무 신호(Slack·메일·캘린더·Jira·GitHub�
 - 통신기: `/api/chat`(SSE) · `/api/chat/:id` · `/api/chat/:id/stop` · `/api/chats` · `/api/chat/actions/validate`(확인 카드 검증 — 본문 `{block, text?, conversation_id?, mention_choices?, intent?: "run", ack_digest?}`; 200 + Slack 이면 `slack` {target_source known·pasted·found, channel, thread_ts, target_excerpt, external, preview_text, mentions, workspace_unset?}·`preview_digest`(payload 에도 `ack_digest`), 메일이면 `mail_external`; 400 형식·허용 안 된/확인 못 한 멘션 ID·전체 알림 · 403 스위치 꺼짐 · 409 모르는 대상 / 다른 워크스페이스 / "멘션 선택 필요"(`need_choice`) / `intent:"run"` 인데 `ack_digest` 가 지금 미리보기와 다름(`need_review` + 새 `slack`·`preview_digest`) · 429 하루 상한). `/api/send` 의 `origin:"chat"` Slack 보내기는 `ack_digest` 가 본문+대상과 맞지 않으면 409 `need_review` · `/api/chat/:id/action`(카드 상태 저장)
 - 대화창 하루 상한: `/api/send` · `/api/calendar/events` · `/api/todos` 에 `origin: "chat"` 이면 오늘 성공한 대화창 쓰기 수가 `actions.chat_write_daily_limit` 에 닿을 때 429 `{ok:false, error, limit, used}`
 - 아카이브: `/api/archive/status`(볼트 배지·마지막 쓰기·마지막 오류) · `/api/archive/flush`(지금 쓰기) · `/api/outputs`(정리 결과물 목록) · `/api/outputs/:id`(하나, 마크다운 포함) · `/api/outputs/:id/reveal`(Finder 에서 보기)
-- 시작하기: `/api/setup`(점검 결과, `?refresh=1` 다시 확인) · `/api/setup/dismiss`(창 닫음 기록, `{dismissed:false}` 면 되돌림)
+- 시작하기: `/api/setup`(점검 결과 + `claude_cli`, `?refresh=1` 다시 확인) · `/api/setup/dismiss`(창 닫음 기록, `{dismissed:false}` 면 되돌림)
 - 업데이트: `/api/update-check`(`{current, latest, source, update_available, checked_at, steps, error?, status}`, 10분 캐시, `?refresh=1` 은 새로 + 기록) · `/api/update/status`(자동 업데이트 상태: 설정·마지막/다음 확인·마지막 설치 시도) · `/api/update/install`(지금 업데이트, 202 시작 / 409 이유)
 - 설정: `/api/config`(GET/PUT — 바뀐 키만, 충돌 시 409) · `/api/config/backups` · `/api/config/restore`(이전 설정으로 되돌리기)
 - MCP: `/mcp`(POST — MCP Streamable HTTP, stateless·JSON 응답, 도구 `ned_attention` 외 5개. GET/DELETE 405 — 위 "MCP 서버")
