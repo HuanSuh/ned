@@ -340,7 +340,7 @@ final class DaemonManager: ObservableObject {
     private func refreshToolCacheInBackground() {
         Task.detached(priority: .utility) {
             let t0 = Date()
-            let full = ToolResolver.resolve()
+            let full = ToolResolver.resolve(retryVersion: true)
             let secs = Date().timeIntervalSince(t0)
             await MainActor.run {
                 let me = DaemonManager.shared
@@ -543,7 +543,8 @@ enum ToolResolver {
         return (r, false, Date().timeIntervalSince(t0))
     }
 
-    static func resolve() -> Result {
+    /// `retryVersion`: retry a timed-out `claude --version` once — background refresh only (see claudeVersion).
+    static func resolve(retryVersion: Bool = false) -> Result {
         var nodes: [(String, String)] = [], claudes: [(String, String)] = []
         func shell(_ flags: String) {
             for line in loginShell(flags, "command -v node; command -v claude") {
@@ -576,10 +577,18 @@ enum ToolResolver {
         // (ToolPick.bestClaude). The chosen node's dir goes on PATH for the check: an npm install is a
         // `#!/usr/bin/env node` script, and Ned.app's own PATH (launchd) has no node — its `--version` printed nothing.
         let nodeDir = r.node.map { ($0 as NSString).deletingLastPathComponent }
-        var cands: [ToolPick.ClaudeCandidate] = []
+        // All candidates are checked in parallel (boot waits for the slowest one, not the sum); a timeout is retried
+        // only when `retryVersion` (the background refresh) — the boot path never waits twice.
         var seenClaude = Set<String>()
-        for (c, label) in claudes where seenClaude.insert(c).inserted {
-            let (v, why) = claudeVersion(c, nodeDir: nodeDir)
+        let uniq = claudes.filter { seenClaude.insert($0.0).inserted }
+        let checks = LockedBox(Array<(version: [Int], failure: String?)>(repeating: ([], nil), count: uniq.count))
+        DispatchQueue.concurrentPerform(iterations: uniq.count) { i in
+            let v = claudeVersion(uniq[i].0, nodeDir: nodeDir, retry: retryVersion)
+            checks.update { $0[i] = v }
+        }
+        var cands: [ToolPick.ClaudeCandidate] = []
+        for (i, (c, label)) in uniq.enumerated() {
+            let (v, why) = checks.value[i]
             if let why { r.notes.append("claude --version failed for \(c): \(why)") }
             cands.append(.init(path: c, label: label, version: v))
         }
@@ -601,19 +610,21 @@ enum ToolResolver {
     }
 
     /// "2.1.319 (Claude Code)" → [2, 1, 319]; [] + the reason when it cannot be read. 10 s per try (was 5 s — a cold
-    /// start right after login could miss it), one retry after a timeout, `nodeDir` first on PATH (npm installs need node).
-    static func claudeVersion(_ claude: String, nodeDir: String?) -> (version: [Int], failure: String?) {
+    /// start right after login could miss it), one retry after a timeout only when `retry` (background refresh),
+    /// `nodeDir` first on PATH (npm installs need node).
+    static func claudeVersion(_ claude: String, nodeDir: String?, retry: Bool) -> (version: [Int], failure: String?) {
         var env = ProcessInfo.processInfo.environment
         let base = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         if let nodeDir { env["PATH"] = nodeDir + ":" + base }
         env["NED_CHILD"] = "1"
         var why = ""
-        for attempt in 1...2 {
+        for attempt in 1...(retry ? 2 : 1) {
             let r = runDetailed(claude, ["--version"], timeout: 10, env: env)
             let v = parseClaudeVersion(r.out)
             if !v.isEmpty { return (v, nil) }
             why = r.timedOut ? "timeout after 10s" : r.launchError ?? "exit \(r.status), output \(r.out.isEmpty && r.err.isEmpty ? "empty" : "\"\((r.out + r.err).trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))\"")"
-            if !r.timedOut || attempt == 2 { break }
+            if !r.timedOut { break }
+            if retry && attempt == 1 { why += " (retrying)" }
         }
         return ([], why)
     }
@@ -678,19 +689,27 @@ enum ToolResolver {
         p.standardError = err
         p.standardInput = FileHandle.nullDevice
         do { try p.run() } catch { return RunResult(launchError: "launch failed: \(error.localizedDescription)") }
-        // Drain both pipes while it runs (a full pipe would block the child until the timeout).
-        var outData = Data(), errData = Data()
+        // Our copies of the write ends: closed so EOF comes when the child (and its children) are done.
+        try? out.fileHandleForWriting.close()
+        try? err.fileHandleForWriting.close()
+        // Drain both pipes while it runs (a full pipe would block the child until the timeout). The readers hand
+        // their data over through a lock — this thread may give up on them (timeout / lingering grandchildren).
+        let data = LockedBox((out: Data(), err: Data()))
         let g = DispatchGroup()
-        g.enter(); DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); g.leave() }
-        g.enter(); DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); g.leave() }
+        g.enter(); DispatchQueue.global().async { let d = out.fileHandleForReading.readDataToEndOfFile(); data.update { $0.out = d }; g.leave() }
+        g.enter(); DispatchQueue.global().async { let d = err.fileHandleForReading.readDataToEndOfFile(); data.update { $0.err = d }; g.leave() }
         let done = DispatchSemaphore(value: 0)
         DispatchQueue.global().async { p.waitUntilExit(); done.signal() }
+        let closeReaders = { try? out.fileHandleForReading.close(); try? err.fileHandleForReading.close() }
         if done.wait(timeout: .now() + timeout) == .timedOut {
             p.terminate()
+            // Grandchildren can keep the pipes open: don't leave the readers (and the fds) behind.
+            if g.wait(timeout: .now() + 1) == .timedOut { closeReaders() }
             return RunResult(timedOut: true)
         }
         // Grandchildren may hold the pipes open after the exit: don't wait for EOF more than a moment.
-        _ = g.wait(timeout: .now() + 1)
-        return RunResult(out: String(data: outData, encoding: .utf8) ?? "", err: String(data: errData, encoding: .utf8) ?? "", status: p.terminationStatus)
+        if g.wait(timeout: .now() + 1) == .timedOut { closeReaders() }
+        let got = data.value
+        return RunResult(out: String(data: got.out, encoding: .utf8) ?? "", err: String(data: got.err, encoding: .utf8) ?? "", status: p.terminationStatus)
     }
 }

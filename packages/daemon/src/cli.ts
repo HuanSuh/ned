@@ -31,7 +31,8 @@ async function main(): Promise<void> {
       refreshSessions(cfg);
       // Which claude, which version (src/claude-cli.ts): below MIN_CLAUDE_VERSION it shows on 홈 / 시작하기 right away.
       if (!llmDisabled()) {
-        void checkClaudeCli().then((v) => log(`claude CLI: ${v.path ?? "not found"} v${v.version ?? "?"} (${v.status}${process.env.NED_CLAUDE_BIN ? ", NED_CLAUDE_BIN" : ", PATH"}, need ≥ ${v.min})`));
+        // "NED_CLAUDE_BIN" only when that is what claudeBin() actually picked (unset / not executable → PATH).
+        void checkClaudeCli().then((v) => log(`claude CLI: ${v.path ?? "not found"} v${v.version ?? "?"} (${v.status}, ${v.path && v.path === process.env.NED_CLAUDE_BIN ? "NED_CLAUDE_BIN" : "PATH"}, need ≥ ${v.min})`));
       }
 
       // Cheap session refresh whenever an events file changes.

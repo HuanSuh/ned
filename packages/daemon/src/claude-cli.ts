@@ -68,11 +68,39 @@ export function compareVersions(a: string | number[], b: string | number[]): num
   return 0;
 }
 
-/** The option / command an old CLI rejected ("--tools"), or null when the text is some other failure. */
-export function outdatedOption(text: string | undefined | null): string | null {
-  if (!text) return null;
-  const m = /unknown (option|command)\s+['"`‘]?([^'"`’\s]+)/i.exec(text);
+/**
+ * The option / command an old CLI rejected ("--tools") from its **stderr**, or null. Anchored to a line that starts
+ * with commander's own `error: unknown option '…'` — a warning that merely mentions "unknown option" mid-line, or a
+ * model answer quoting it, does not count.
+ */
+export function outdatedOption(stderr: string | undefined | null): string | null {
+  if (!stderr) return null;
+  const m = /^error: unknown (option|command) ['"`]?([^'"`\s]+)/m.exec(stderr);
   return m ? m[2] : null;
+}
+
+/**
+ * An outdated-CLI verdict needs all three: (a) not one `system/init` or `result` line came back (the CLI never
+ * started a session), (b) it exited non-zero, (c) its stderr has the anchored commander error. Anything else is an
+ * ordinary failure (an `is_error` result whose text says "unknown option", a stray warning…).
+ */
+export function outdatedFromRun(r: { sawStream: boolean; exitCode: number | null | undefined; stderr: string | undefined }): string | null {
+  if (r.sawStream || typeof r.exitCode !== "number" || r.exitCode === 0) return null;
+  return outdatedOption(r.stderr);
+}
+
+/** `claude` processes this daemon has running (runClaude + 시작하기 probe) — GET /api/state `claude_running`. */
+let running = 0;
+export function claudeRunning(): number {
+  return running;
+}
+/** Count a spawned claude until it exits (or fails to spawn). */
+export function trackClaudeProcess(child: { once(ev: "exit" | "error", fn: () => void): unknown }): void {
+  running++;
+  let counted = true;
+  const done = () => { if (counted) { counted = false; running--; } };
+  child.once("exit", done);
+  child.once("error", done);
 }
 
 export interface ClaudeCliView {

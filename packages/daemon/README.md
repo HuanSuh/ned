@@ -681,14 +681,16 @@ detail `이력 · M/D · …`, `tab: home` / `anchor: card:<slack|mail|jira|gh|c
 ### claude CLI 가 너무 오래됨 (`src/claude-cli.ts`)
 
 옛 claude(예: npm 전역 1.x)는 Ned 가 넘기는 `--tools` 등을 몰라 `error: unknown option '--tools'` 로 끝난다 — 이걸 일반 실패와 구분한다.
-- 감지: runClaude·시작하기 probe 의 stderr 에 `unknown option|command '<x>'` → 그 바이너리를 outdated 로 기록(경로·이유·처음/마지막 시각, 버전은
+- 감지(`outdatedFromRun`, 셋 다일 때만): (a) `system/init`·`result` 줄을 하나도 못 받음 (b) exit ≠ 0 (c) **stderr** 에 줄 머리 앵커
+  `/^error: unknown (option|command) /m`(commander 의 오류 그대로 — `is_error` result 본문이나 줄 중간 경고의 "unknown option" 은 아님).
+  runClaude·시작하기 probe 둘 다 → 그 바이너리를 outdated 로 기록(경로·이유·처음/마지막 시각, 버전은
   `claude --version` 을 바이너리(realpath+mtime+size)마다 한 번 읽어 캐시). 데몬 시작 때도 `checkClaudeCli()` 가 `claude --version` 을 읽어
   `MIN_CLAUDE_VERSION`(2.0.0) 미만이면 바로 outdated(`NED_NO_LLM=1` 이면 안 함). 로그 `claude CLI outdated: …` / `claude CLI: <경로> v<버전> (ok, NED_CLAUDE_BIN, need ≥ 2.0.0)`.
 - 억제: outdated 인 동안 같은 바이너리는 `OUTDATED_SKIP_MS`(10분)에 한 번만 실제로 띄우고, 나머지 runClaude 는 spawn 없이 바로
   `{ok:false, error:"claude CLI 가 너무 오래됨 (…) — 실행 건너뜀"}` — 한 사이클의 소스들이 같은 오류를 반복하지 않는다. 바이너리 파일이 바뀌면(업데이트·다른 설치) 바로 다시 시도.
-- 해제: init 줄(session_id)이 오거나 성공한 실행이 한 번이라도 있으면 지움. 버전 기준 outdated 는 다시 읽은 버전이 최소 이상이면 지움.
+- 해제: runClaude 에 init/result 줄이 오거나 시작하기 probe 가 init 줄을 받으면 지움. 버전 기준 outdated 는 다시 읽은 버전이 최소 이상이면 지움.
 - 노출: `GET /api/state` 의 `claude_cli`(outdated 일 때만 `{status:"outdated", path, version, min, reason, detected_at, last_at, skipped, fix}`, 아니면 null)와
-  `claude_running`(진행 중 claude 프로세스 수 — Ned.app 이 자동 재시작 전에 0 을 기다림). `GET /api/setup` 의 `claude_cli`(`status: ok|outdated|missing|unknown`)는
+  `claude_running`(진행 중 claude 프로세스 수 — runClaude·시작하기 probe 포함, Ned.app 이 자동 재시작 전에 0 을 기다림). `GET /api/setup` 의 `claude_cli`(`status: ok|outdated|missing|unknown`)는
   1분 캐시 결과 위에 데몬의 현재 표시를 덮어 쓴다. outdated·missing 이면 `complete: false`. 대시보드: 홈 상단 한 줄(`public/app/features/claudecli.js`)·시작하기 맨 위 "claude CLI".
 
 ## `claude -p` 빠른 시작 (`config.claude_fast_startup`, 기본 켬)

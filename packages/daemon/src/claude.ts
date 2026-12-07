@@ -4,14 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "./config.js";
 import { recordCost, type CostJob } from "./costs.js";
-import { claudeBin, noteClaudeOk, noteClaudeOutdated, outdatedOption, outdatedSkip } from "./claude-cli.js";
+import { claudeBin, noteClaudeOk, noteClaudeOutdated, outdatedFromRun, outdatedSkip, trackClaudeProcess } from "./claude-cli.js";
 import { log, NED_HOME } from "./paths.js";
 
-/** `claude` processes this daemon has running right now (GET /api/state `claude_running` — Ned.app waits for 0 before an automatic restart). */
-let running = 0;
-export function claudeRunning(): number {
-  return running;
-}
+/** `claude` processes in flight (GET /api/state `claude_running` — Ned.app waits for 0 before an automatic restart). */
+export { claudeRunning } from "./claude-cli.js";
 
 export interface ClaudeRunResult {
   ok: boolean;
@@ -186,11 +183,10 @@ export async function runClaude(prompt: string, opts: ClaudeRunOptions, hooks: C
     argv = buildClaudeArgs({ ...opts, fastStartup: false });
     r = await spawnClaude(bin, prompt, argv, opts.timeoutMs, false, hooks);
   }
-  const old = r.ok ? null : outdatedOption(r.error);
-  if (old) r.error = `claude CLI 가 너무 오래됨 (${bin}: ${noteClaudeOutdated(bin, old)}) — ${(r.error ?? "").trim().slice(0, 200)}`;
-  else if (r.ok || r.cost_usd > 0 || r.session_id) noteClaudeOk(); // it parsed our argv and started a session
+  if (r.outdated) r.error = `claude CLI 가 너무 오래됨 (${bin}: ${noteClaudeOutdated(bin, r.outdated)}) — ${(r.error ?? "").trim().slice(0, 200)}`;
+  else if (r.ok || r.sawStream) noteClaudeOk(); // it parsed our argv and started a session
   if (opts.job && r.cost_usd > 0) recordCost(opts.job, r.cost_usd);
-  const { noConnectors: _n, mcp_servers: _m, ...res } = r;
+  const { noConnectors: _n, mcp_servers: _m, outdated: _o, sawStream: _s, ...res } = r;
   return { ...res, argv };
 }
 
@@ -199,6 +195,10 @@ interface SpawnResult extends ClaudeRunResult {
   noConnectors?: boolean;
   /** `name:status` of every MCP server in the init event. */
   mcp_servers?: string[];
+  /** A `system/init` or `result` line came back (the CLI accepted the argv). */
+  sawStream?: boolean;
+  /** The option an outdated CLI rejected (outdatedFromRun: no stream + exit ≠ 0 + anchored stderr error). */
+  outdated?: string;
 }
 
 /**
@@ -213,11 +213,7 @@ function spawnClaude(bin: string, prompt: string, args: string[], timeoutMs: num
     // cut off mid-JSON; ask for the model's full budget unless the user pinned their own.
     const env = { CLAUDE_CODE_MAX_OUTPUT_TOKENS: "32000", ...process.env, NED_CHILD: "1" };
     const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], env });
-    running++;
-    let counted = true;
-    const uncount = () => { if (counted) { counted = false; running--; } };
-    child.on("exit", uncount);
-    child.on("error", uncount);
+    trackClaudeProcess(child);
     let buf = "";
     let lastText = "";
     let err = "";
@@ -315,10 +311,13 @@ function spawnClaude(bin: string, prompt: string, args: string[], timeoutMs: num
           duration_ms,
           error: j.is_error ? String(j.result) : code !== 0 ? err || `exit ${code}` : undefined,
           mcp_servers: servers,
+          sawStream: true,
         });
       } else {
         // No result line: the last assistant text (if any) is the useful diagnostic, not the stream (init line is huge).
-        finish({ ok: false, text: lastText, cost_usd: 0, num_turns: 0, duration_ms, error: err || `exit ${code}`, mcp_servers: servers });
+        const sawStream = servers !== undefined;
+        const outdated = outdatedFromRun({ sawStream, exitCode: code, stderr: err }) ?? undefined;
+        finish({ ok: false, text: lastText, cost_usd: 0, num_turns: 0, duration_ms, error: err || `exit ${code}`, mcp_servers: servers, sawStream, ...(outdated ? { outdated } : {}) });
       }
     });
     child.stdin.end(prompt);

@@ -159,8 +159,9 @@ in a window-less web view and passes if the dashboard load starts ≤ outro + 1 
   (`resolved … (cache hit, node v22, 0.1s)` in the log) and the slow `zsh -lic` / `zsh -lc` search runs in the
   background. No/broken cache → the full search as before. A fresh child is probed every 0.4 s until healthy (not only on the 5 s tick).
 - **Choosing claude** (`Sources/Ned/ToolPick.swift`, pure): highest `claude --version` wins; a candidate whose version
-  can't be read always ranks after one whose version was read (10 s per check, one retry on timeout, the chosen node's dir
-  on PATH — an npm-global claude is a `#!/usr/bin/env node` script). Failure reasons go to the log (`tool search: claude
+  can't be read always ranks after one whose version was read (10 s per check, all candidates in parallel, the chosen node's dir
+  on PATH — an npm-global claude is a `#!/usr/bin/env node` script; a timed-out check is retried once only in the background
+  refresh, never on the boot path). Failure reasons go to the log (`tool search: claude
   --version failed for … : timeout after 10s / exit 127 …`). A value whose version could not be read never replaces a cached
   one (all checks failed → cache kept). The daemon gets the chosen path as `NED_CLAUDE_BIN` (it runs exactly that claude), and its
   PATH starts with the chosen node / claude dirs (claude dir first when node's dir holds another claude).

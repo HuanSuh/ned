@@ -61,3 +61,12 @@ enum ToolPick {
         return alreadyTried.contains(key) ? nil : key
     }
 }
+
+/// A value shared across threads behind a lock (version checks in parallel, pipe readers handing over their data).
+final class LockedBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v: T
+    init(_ v: T) { self.v = v }
+    var value: T { lock.lock(); defer { lock.unlock() }; return v }
+    func update(_ f: (inout T) -> Void) { lock.lock(); defer { lock.unlock() }; f(&v) }
+}

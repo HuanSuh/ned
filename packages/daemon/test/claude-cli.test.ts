@@ -127,12 +127,73 @@ describe("unknown option → outdated, shown, skipped, cleared", () => {
     expect(cli.claudeCliOutdated()?.skipped).toBe(2);
   });
 
+  it("outdatedFromRun: only no stream + exit ≠ 0 + a stderr line starting with commander's error", () => {
+    const e = "error: unknown option '--tools'\n";
+    expect(cli.outdatedFromRun({ sawStream: false, exitCode: 1, stderr: e })).toBe("--tools");
+    expect(cli.outdatedFromRun({ sawStream: false, exitCode: 1, stderr: `some banner\n${e}` })).toBe("--tools");
+    expect(cli.outdatedFromRun({ sawStream: true, exitCode: 1, stderr: e })).toBeNull();
+    expect(cli.outdatedFromRun({ sawStream: false, exitCode: 0, stderr: e })).toBeNull();
+    expect(cli.outdatedFromRun({ sawStream: false, exitCode: null, stderr: e })).toBeNull(); // killed by a signal
+    expect(cli.outdatedFromRun({ sawStream: false, exitCode: 1, stderr: "warning: plugin x: unknown option '--foo' ignored\n" })).toBeNull();
+    expect(cli.outdatedFromRun({ sawStream: false, exitCode: 1, stderr: "MCP error: unknown option '--foo'" })).toBeNull();
+  });
+
+  it("an is_error result whose text says unknown option is an ordinary failure", async () => {
+    const res = JSON.stringify({ type: "result", is_error: true, result: "error: unknown option '--tools'", session_id: "s1" });
+    fs.writeFileSync(bin, `#!/bin/sh\ncat >/dev/null\necho '${res}'\necho "error: unknown option '--tools'" >&2\nexit 1\n`);
+    fs.chmodSync(bin, 0o755);
+    const r = await runClaude("hi", OPTS);
+    expect(r.ok).toBe(false);
+    expect(cli.claudeCliOutdated()).toBeNull();
+  });
+
+  it("a stderr warning mentioning unknown option mid-line is not outdated", async () => {
+    fs.writeFileSync(bin, `#!/bin/sh\ncat >/dev/null\necho "warning: hook foo: unknown option '--bar' (ignored)" >&2\nexit 1\n`);
+    fs.chmodSync(bin, 0o755);
+    const r = await runClaude("hi", OPTS);
+    expect(r.ok).toBe(false);
+    expect(cli.claudeCliOutdated()).toBeNull();
+  });
+
   it("other failures do not mark it outdated", async () => {
     fs.writeFileSync(bin, `#!/bin/sh\ncat >/dev/null\necho "API Error: overloaded" >&2\nexit 1\n`);
     fs.chmodSync(bin, 0o755);
     const r = await runClaude("hi", OPTS);
     expect(r.ok).toBe(false);
     expect(cli.claudeCliOutdated()).toBeNull();
+  });
+});
+
+describe("시작하기 probe (setup-check probeMcp)", () => {
+  const withLlm = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const prev = process.env.NED_NO_LLM;
+    delete process.env.NED_NO_LLM;
+    try { return await fn(); } finally { process.env.NED_NO_LLM = prev; }
+  };
+
+  it("counts toward claude_running while it runs and clears an outdated mark once init arrives", async () => {
+    fs.writeFileSync(bin, `#!/bin/sh\ncat >/dev/null\nsleep 0.3\necho '{"type":"system","subtype":"init","session_id":"s1","mcp_servers":[{"name":"claude.ai Slack","status":"connected"}]}'\nsleep 5\n`);
+    fs.chmodSync(bin, 0o755);
+    cli.noteClaudeOutdated(path.join(dir, "older-claude"), "--tools");
+    expect(cli.claudeCliOutdated()).not.toBeNull();
+    await withLlm(async () => {
+      const p = sc.probeMcp(false);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(claudeRunning()).toBe(1);
+      const servers = await p;
+      expect(servers.map((s) => s.name)).toEqual(["claude.ai Slack"]);
+    });
+    expect(cli.claudeCliOutdated()).toBeNull();
+    for (let i = 0; i < 50 && claudeRunning() > 0; i++) await new Promise((r) => setTimeout(r, 20)); // SIGTERM'd stub exits
+    expect(claudeRunning()).toBe(0);
+  });
+
+  it("an old CLI's anchored error marks it outdated; the probe error says so", async () => {
+    stub("old", "1.0.83");
+    await withLlm(async () => {
+      await expect(sc.probeMcp(false)).rejects.toThrow(/claude CLI 가 너무 오래됨/);
+    });
+    expect(cli.claudeCliOutdated()?.reason).toBe("unknown option '--tools'");
   });
 });
 
