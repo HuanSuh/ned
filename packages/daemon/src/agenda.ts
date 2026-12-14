@@ -10,6 +10,7 @@ import { personaPrompt } from "./persona.js";
 import { AGENDA_PATH, AGENDA_RAW_PATH, log, readJson, writeJsonAtomic } from "./paths.js";
 import { ACK_LOOKBACK_HOURS, collectWindow, finalizeSlackView, slackFullHours, gmailAfter, historyDisplay, historyUpsert, mailView, noteCollected, openSlack, recording, slackView, type CollectWindow, type UpsertCtx } from "./history.js";
 import { readReviewed } from "./state.js";
+import { atlassianTools } from "./connector-tools.js";
 import { applyThreadState, syncDmsFromList, syncThreadsFromList, type SlackThread, type ThreadRowFields } from "./slack-threads.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -275,7 +276,7 @@ const LIST_TOOLS: Record<AgendaSourceKey, string[]> = {
   slack: ["mcp__claude_ai_Slack__slack_search_public_and_private"],
   mail: ["mcp__claude_ai_Gmail__search_threads"],
   calendar: ["mcp__claude_ai_Google_Calendar__list_events"],
-  jira: ["mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql"],
+  jira: atlassianTools(["searchJiraIssuesUsingJql"]), // old + new Atlassian server names (src/connector-tools.ts)
   github: [],
 };
 

@@ -30,6 +30,16 @@ export function sourceRow(s, busy) {
     + `<span class="obd" title="${esc(s.detail || "")}">${esc(s.status === "error" && s.detail ? `${s.detail} — ${s.fix?.text || ""}` : s.fix?.text || s.detail || "")}</span><span class="sp"></span>${fix}${again}</div>`;
 }
 
+/** (pure) 연결 안 된 다른 MCP 커넥터 (GET /api/setup `connectors`, 정보용 — 대화창이 그 커넥터를 못 읽는다). "" when none. */
+export function connectorRows(list) {
+  if (!Array.isArray(list) || !list.length) return "";
+  return `<div class="obh"><h4>다른 커넥터</h4><span class="hint">연결이 끊겨 대화창에서 못 쓰는 커넥터 — 다시 인증하면 돼.</span></div>`
+    + list.map((c) => `<div class="obrow" data-obconn="${esc(c.name)}"><b>${esc(c.name)}</b>${chip(["r", c.status === "needs-auth" ? "인증 필요" : "연결 실패"])}`
+      + `<span class="obd" title="${esc(c.status)}">${esc(c.fix?.text || "")}</span><span class="sp"></span>`
+      + (c.fix?.url ? `<a class="btn small" href="${esc(c.fix.url)}" target="_blank" rel="noopener">claude.ai 커넥터</a>` : c.fix?.command ? `<code>${esc(c.fix.command)}</code>` : "")
+      + `</div>`).join("");
+}
+
 const LOGIN_LABEL = { enabled: "켜짐", requiresApproval: "꺼짐 (승인 필요)", notRegistered: "꺼짐", notFound: "꺼짐" };
 
 /** (pure) The whole body from OB + whether the Ned.app bridge exists. */
@@ -38,7 +48,7 @@ export function onboardingHtml(ob, { inApp }) {
   const head = `<div class="obh"><h4>소스 연결</h4><span class="hint">설정 → 소스에서 켠 것만. 커넥터는 본인 claude.ai 계정에 연결해야 Ned 가 읽을 수 있어.</span><span class="sp"></span>`
     + `<button type="button" class="btn small" data-obrefresh="1" ${ob.loading ? "disabled" : ""}>${ob.loading ? '<span class="spin"></span>확인 중…' : "다시 확인"}</button></div>`;
   if (!d) return head + `<p class="hint">${ob.error ? `확인 실패: ${esc(ob.error)}` : '<span class="spin"></span>확인 중… (claude 를 한 번 띄워 커넥터 상태를 읽어 — 토큰은 안 써)'}</p>`;
-  const rows = d.sources.length ? d.sources.map((s) => sourceRow(s, ob.loading)).join("") : `<p class="hint">켜진 소스가 없어.</p>`;
+  const rows = (d.sources.length ? d.sources.map((s) => sourceRow(s, ob.loading)).join("") : `<p class="hint">켜진 소스가 없어.</p>`) + connectorRows(d.connectors);
   const c = claudeCliRow(d.claude_cli);
   const cli = c ? `<div class="obh"><h4>claude CLI</h4>${chip([c.cls, c.chip])}</div><div class="obrow" data-obcli="${esc(d.claude_cli.status)}"><span class="obd">${esc(c.text)}</span></div>`
     + (c.fix ? `<p class="hint">${esc(c.fix)}</p>` : "") : "";

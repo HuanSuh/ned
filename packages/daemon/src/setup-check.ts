@@ -48,9 +48,21 @@ export interface SourceCheck {
   /** What to do when not connected. */
   fix?: { text: string; url?: string; command?: string };
 }
+/** An MCP server from the same probe that is not usable (failed / needs-auth / …) and is not one of the source rows. */
+export interface ConnectorIssue {
+  name: string;
+  /** Raw init status ("failed", "needs-auth", …). */
+  status: string;
+  fix: { text: string; url?: string; command?: string };
+}
 export interface SetupCheck {
   checked_at: number;
   sources: SourceCheck[];
+  /**
+   * 연결 안 된 다른 MCP 커넥터 (Amplitude·Drive 등 대화창이 읽는 것 포함) — 같은 probe 결과를 재사용, 추가 호출 없음.
+   * 정보용: `complete` 에는 영향 없음. probe 가 실패했거나 MCP 소스가 하나도 안 켜져 있으면 [].
+   */
+  connectors: ConnectorIssue[];
   slack_team_id: { status: "ok" | "missing" | "n/a"; value: string };
   signing: { status: "ok" | "untrusted" | "missing" | "error"; identity: string; command: string; detail?: string };
   /** Every item above is fine (sources connected, team id set when Slack is on, signing ok). */
@@ -74,8 +86,17 @@ const nameMatches = (name: string, want: string) => {
 };
 
 /** One server's init status → ours. Absent → not-connected (not added on claude.ai / in ~/.claude.json at all). */
+const RANK: Record<string, number> = { connected: 0, pending: 1, "needs-auth": 2 };
+/**
+ * The server a source row stands for: of all matching names (old `claude.ai Atlassian` and new `claude.ai Atlassian MCP`
+ * can both be listed) the best status — connected, then pending, needs-auth, anything else.
+ */
+export function pickServer(servers: McpServer[], server: string): McpServer | undefined {
+  return servers.filter((x) => nameMatches(x.name, server)).sort((a, b) => (RANK[a.status.toLowerCase()] ?? 3) - (RANK[b.status.toLowerCase()] ?? 3))[0];
+}
+
 export function serverStatus(servers: McpServer[], server: string): { status: CheckStatus; detail?: string } {
-  const s = servers.find((x) => nameMatches(x.name, server));
+  const s = pickServer(servers, server);
   if (!s) return { status: "not-connected" };
   const st = s.status.toLowerCase();
   if (st === "connected") return { status: "connected" };
@@ -89,6 +110,24 @@ export function fixFor(via: SourceCheck["via"], status: CheckStatus): SourceChec
   if (via === "gh") return { text: "터미널에서 gh 로그인", command: "gh auth login" };
   if (via === "mcp") return { text: "Sentry MCP 서버를 Claude Code 에 추가(~/.claude.json)", command: "claude mcp add" };
   return { text: status === "needs-auth" ? "claude.ai → 설정 → 커넥터에서 다시 인증" : "claude.ai → 설정 → 커넥터에서 연결", url: CONNECTORS_URL };
+}
+
+/**
+ * Servers in the init list that are neither connected nor still attaching, minus the ones a source row already shows
+ * (`shown` = SETUP_SOURCES server names). claude.ai connectors → 재인증 안내(claude.ai 설정 → 커넥터); others → `claude mcp list`.
+ */
+export function connectorIssues(servers: McpServer[], shown: string[]): ConnectorIssue[] {
+  return servers
+    // `shown` = exact names already on a source row (pickServer) — a second, failing Atlassian server still shows here.
+    .filter((s) => !["connected", "pending"].includes(s.status.toLowerCase()) && !shown.some((w) => w.trim().toLowerCase() === s.name.trim().toLowerCase()))
+    .map((s) => {
+      const claudeAi = s.name.toLowerCase().startsWith("claude.ai ");
+      const fix = claudeAi
+        ? { text: "claude.ai → 설정 → 커넥터에서 다시 인증(연결 해제 후 다시 연결)", url: CONNECTORS_URL }
+        : { text: "Claude Code 의 MCP 설정 확인 후 다시 연결", command: "claude mcp list" };
+      return { name: s.name, status: s.status, fix };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export interface SetupDeps {
@@ -224,8 +263,10 @@ export async function runSetupCheck(cfg: NedConfig, d: SetupDeps = deps()): Prom
   }
 
   const claude_cli = await d.claudeCli();
+  const rowServers = mcp.map((s) => pickServer(servers, s.server!)?.name).filter((n): n is string => !!n);
+  const connectors = probeErr ? [] : connectorIssues(servers, rowServers);
   const parts = { sources, slack_team_id, signing, claude_cli };
-  return { checked_at: Date.now(), ...parts, complete: setupComplete(parts) };
+  return { checked_at: Date.now(), ...parts, connectors, complete: setupComplete(parts) };
 }
 
 /** 시작하기 "모두 준비됨": sources connected, team id set when Slack is on, signing ok, claude CLI not outdated / missing. */
@@ -299,6 +340,10 @@ export function formatSetupCheck(r: SetupCheck): string {
   const sg = r.signing;
   lines.push(sg.status === "ok" ? `✓ 코드 서명          ${sg.identity}`
     : `✗ 코드 서명          ${sg.status === "untrusted" ? "인증서가 있지만 신뢰 안 됨" : sg.status === "missing" ? "없음 (ad-hoc)" : `확인 실패${sg.detail ? ` (${sg.detail})` : ""}`} → \`${sg.command}\` 후 /ned:install (다음 설치부터)`);
+  if (r.connectors?.length) {
+    lines.push("연결 안 된 다른 커넥터 (대화창에서 못 씀)");
+    for (const c of r.connectors) lines.push(`  ✗ ${c.name} (${c.status}) → ${c.fix.text}${c.fix.url ? ` ${c.fix.url}` : ""}${c.fix.command ? ` (\`${c.fix.command}\`)` : ""}`);
+  }
   if (r.claude_cli) lines.push(formatClaudeCli(r.claude_cli));
   lines.push(r.complete ? "모두 준비됨." : "준비 안 된 항목이 있음.");
   return lines.join("\n");

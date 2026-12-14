@@ -139,9 +139,24 @@ const SLACK_SEND = "mcp__claude_ai_Slack__slack_send_message";
 const GMAIL_DRAFT = "mcp__claude_ai_Gmail__create_draft";
 const GMAIL_REPLY = "mcp__claude_ai_Gmail__reply";
 export const GMAIL_UNLABEL_THREAD = "mcp__claude_ai_Gmail__unlabel_thread";
-const JIRA_COMMENT = "mcp__claude_ai_Atlassian__addCommentToJiraIssue";
-const JIRA_TRANSITIONS = "mcp__claude_ai_Atlassian__getTransitionsForJiraIssue";
-const JIRA_TRANSITION = "mcp__claude_ai_Atlassian__transitionJiraIssue";
+/**
+ * Jira: the Atlassian connector exists under two server names — old `claude.ai Atlassian` and new `claude.ai Atlassian MCP`
+ * (whose primary tools differ). Each action allows exactly the one tool per server, never discover / execute*.
+ *  - comment: old addCommentToJiraIssue · new addOrEditJiraIssueComment (no commentId = a new comment)
+ *  - transitions (read): old getTransitionsForJiraIssue · new getJiraIssue with expand "transitions"
+ *  - transition: transitionJiraIssue on both (transition {id})
+ */
+const JIRA_OLD = "mcp__claude_ai_Atlassian__";
+const JIRA_NEW = "mcp__claude_ai_Atlassian_MCP__";
+export const JIRA_COMMENT_TOOLS = [`${JIRA_OLD}addCommentToJiraIssue`, `${JIRA_NEW}addOrEditJiraIssueComment`];
+export const JIRA_TRANSITIONS_TOOLS = [`${JIRA_OLD}getTransitionsForJiraIssue`, `${JIRA_NEW}getJiraIssue`];
+export const JIRA_TRANSITION_TOOLS = [`${JIRA_OLD}transitionJiraIssue`, `${JIRA_NEW}transitionJiraIssue`];
+const JIRA_COMMENT = JIRA_COMMENT_TOOLS[0];
+const JIRA_TRANSITIONS = JIRA_TRANSITIONS_TOOLS[0];
+const JIRA_TRANSITION = JIRA_TRANSITION_TOOLS[0];
+/** ToolSearch line for one of two alternative tools (whichever server is attached). */
+const jiraLoad = (tools: string[]) => `먼저 ToolSearch 로 \`select:${tools.join(",")}\` 를 로드한다 — 붙어 있는 Atlassian 서버의 것 하나만 쓴다.`;
+const jiraOpts = (tools: string[]) => (cfg: NedConfig): ClaudeRunOptions => ({ ...actionRunOptions(tools[0], cfg), allowedTools: ["ToolSearch", ...tools] });
 const CAL_RSVP = "mcp__claude_ai_Google_Calendar__respond_to_event";
 /** Bash permission rules for the GitHub actions — the only Bash the child may run. */
 const GH_REVIEW = "Bash(gh pr review:*)";
@@ -320,9 +335,11 @@ export function buildWave2Action(req: SendRequest, meta: DraftMeta, now = Date.n
       return {
         tool: JIRA_COMMENT,
         action: `jira_comment ${key}`,
+        opts: jiraOpts(JIRA_COMMENT_TOOLS),
         prompt: [
           `add exactly this comment to Jira issue ${key} and reply with the new comment id.`,
-          `먼저 ToolSearch 로 \`select:${JIRA_COMMENT}\` 를 로드한 뒤 ${JIRA_COMMENT} 를 ${addr}, contentFormat="markdown", commentBody=<아래 텍스트> 로 호출한다 (commentId 없음 — 새 코멘트).`,
+          jiraLoad(JIRA_COMMENT_TOOLS),
+          `그 도구(${JIRA_COMMENT_TOOLS.join(" 또는 ")})를 ${addr}, contentFormat="markdown", commentBody=<아래 텍스트> 로 호출한다 (commentId 는 절대 넣지 않는다 — 새 코멘트).`,
           RULES,
           `commentBody (JSON string): ${body}`,
           `출력은 JSON 하나만: 성공 {"ok":true,"id":"<comment id>"} / 실패 {"ok":false,"error":"이유"}`,
@@ -334,9 +351,11 @@ export function buildWave2Action(req: SendRequest, meta: DraftMeta, now = Date.n
       return {
         tool: JIRA_TRANSITIONS,
         action: `jira_transitions ${key}`,
+        opts: jiraOpts(JIRA_TRANSITIONS_TOOLS),
         prompt: [
           `list the available status transitions of Jira issue ${key} (read only).`,
-          `먼저 ToolSearch 로 \`select:${JIRA_TRANSITIONS}\` 를 로드한 뒤 ${JIRA_TRANSITIONS} 를 ${addr} 로 한 번 호출한다. 이 도구 말고는 아무것도 호출하지 않는다.`,
+          jiraLoad(JIRA_TRANSITIONS_TOOLS),
+          `${JIRA_TRANSITIONS_TOOLS[0]} 이면 ${addr} 로, ${JIRA_TRANSITIONS_TOOLS[1]} 이면 ${addr}, expand="transitions" 로 한 번 호출한다(응답의 transitions 목록). 이 도구 말고는 아무것도 호출하지 않는다.`,
           `출력은 JSON 하나만: 성공 {"ok":true,"transitions":[{"id":"<transition id>","name":"<transition 이름>","to":"<도착 상태 이름>"}]} / 실패 {"ok":false,"error":"이유"}`,
         ].join("\n"),
         verify: (x) => {
@@ -357,9 +376,11 @@ export function buildWave2Action(req: SendRequest, meta: DraftMeta, now = Date.n
     return {
       tool: JIRA_TRANSITION,
       action: `jira_transition ${key} → ${tid}${label}`,
+      opts: jiraOpts(JIRA_TRANSITION_TOOLS),
       prompt: [
         `move Jira issue ${key} through transition id ${tid}${label} and reply with the result.`,
-        `먼저 ToolSearch 로 \`select:${JIRA_TRANSITION}\` 를 로드한 뒤 ${JIRA_TRANSITION} 를 ${addr}, transition={"id":"${tid}"} 로 호출한다 (fields / update 없음).`,
+        jiraLoad(JIRA_TRANSITION_TOOLS),
+        `그 도구(${JIRA_TRANSITION_TOOLS.join(" 또는 ")})를 ${addr}, transition={"id":"${tid}"} 로 호출한다 (fields / update / targetStatus / sprint 없음).`,
         RULES,
         `출력은 JSON 하나만: 성공 {"ok":true,"id":"${tid}"} / 실패 {"ok":false,"error":"이유"}`,
       ].join("\n"),

@@ -11,7 +11,7 @@ Ned = 에이전트 세션·업무 신호(Slack·메일·캘린더·Jira·GitHub�
 - **순찰/브리핑**: "지금 점검"(r) = 소스 갱신 → 판단 → 알림. 자동 순찰 `heartbeat_minutes`(무변경 건너뜀), 아침 브리핑 `briefing_time`.
 - **맡긴 일**(`responsibilities`, ≤5): 책임마다 순찰이 순조·주의·막힘 + 한 줄 평가 → 홈 위 띠. 막혀서 내 몫이면 할 일에도.
 - **야간·유휴 감속**: 조용한 시간·유휴(`idle_schedule`)엔 자동 실행 감속·정지(`quiet_schedule.mode`), 수동은 즉시.
-- **통신기 "Ned Net"**(⌘J): "대화" 탭 = 질문(읽기 전용; `actions.chat_write` 면 쓰기 확인 카드 — Slack 은 붙인 링크·읽은 스레드도, @멘션·외부 배지, 하루 상한 `actions.chat_write_daily_limit`; `actions.chat_session_create` 면 새 세션; 정리는 노트로; 표는 TSV 복사), "메시지" 탭 = 새 알림·브리핑·새 Slack 답글.
+- **통신기 "Ned Net"**(⌘J): "대화" 탭 = 질문(읽기만 — Amplitude·Drive, 로컬 폴더 `chat.read_paths`; `actions.chat_write` 면 쓰기 확인 카드 — Slack 은 붙인 링크·읽은 스레드도, @멘션·외부 배지, 하루 상한 `actions.chat_write_daily_limit`; `actions.chat_session_create` 면 새 세션; 정리는 노트로; 표는 TSV 복사), "메시지" 탭 = 새 알림·브리핑·새 Slack 답글.
 - **답장 초안 ✎**: 초안 3개 → 복사/열기/보내기(미답 질문별 답). 쓰기는 켠 것만(`actions.*` — gmail_draft·session_send 기본 켬, Jira·GitHub·캘린더는 ⋯). **세션에 답하기**: 세션 행·펫의 빠른 답(`dashboard.session_quick_replies`)·한 줄 입력 → Orca 터미널.
 - **확인 완료 ✓**: 접음(변경 시 다시 열림). Slack 은 내 답글·해제 이모지(`filters.slack.ack_reactions`)면 자동 해제.
 - **Gmail 읽음 표시**(`actions.gmail_mark_read`): 메일 ✓ = Gmail 읽음.
@@ -21,7 +21,7 @@ Ned = 에이전트 세션·업무 신호(Slack·메일·캘린더·Jira·GitHub�
 - **링크 열기**: Slack·Figma·Notion 링크는 앱으로(`dashboard.open_links_in_app`).
 - **설치**: 플러그인 `ned@ned`→`/ned:install`(업데이트 `/plugin update ned`→`/ned:install`), MCP `/mcp`.
 - **Ned.app 메뉴**: 상태·대시보드·설정·업데이트(`updates.*`: 설정 → 앱).
-- **시작하기**: claude CLI·커넥터·자동 실행·서명 점검. claude CLI 가 옛 버전이면 수집이 멈춤 → 홈 ⚠ 줄, 옛 설치 제거·Ned 재시작.
+- **시작하기**: claude CLI·커넥터(끊긴 것도)·자동 실행·서명 점검. claude CLI 가 옛 버전이면 수집이 멈춤 → 홈 ⚠ 줄, 옛 설치 제거·Ned 재시작.
 - **데스크톱 펫**(외형 `pet.enabled`, 끔): 늘 떠 있는 Ned, 테두리 색 = 상태, 새 소식 말풍선(`pet.messages.*`).
 - **설정**(하단 "저장"): 외형(테마 `dashboard.theme`, 배치 잠금 `dashboard.locked`, 팔로업 카드 `dashboard.watch_cards`) · 소스(`sources.*`, Slack 팔로업·제외·해제 이모지·그룹 멘션 `filters.slack.*`, Jira 제외 `filters.jira.exclude_projects`) · 알림(`notifications.*`, `quiet_hours`) · 순찰 주기(위 키, `signal_check_minutes`, `agenda_refresh_minutes`, `agenda_source_minutes.*`) · 쓰기 액션(`actions.*`, 말투 `reply_tone`·`reply_tone_by_source.*`) · 수집·보관(`history.*`) · 아카이브(`archive.*`) · Claude(`claude_model`, `claude_max_turns`, 하루 상한 `agenda_daily_budget_usd`).
 
@@ -162,6 +162,9 @@ Ned = 에이전트 세션·업무 신호(Slack·메일·캘린더·Jira·GitHub�
 ### 통신기 — Ned Net
 - 보여 주는 것: 모든 탭에 떠 있는 패널, 제목 "Ned Net"(태그 NED · NET; 페르소나를 바꾸면 이름도 바뀜). "대화" 탭 = Ned 에게 질문(Ned 가 아는 맥락 + 읽기 도구로 답, 쓰기 안 함), "메시지" 탭 = 열린 attention·최근 24h 업데이트 브리핑·"내 답 이후 새 답글 N건" Slack 스레드·닫혀 있던 동안 온 답(안 읽음 배지). 메시지 행은 한 줄 평문(표·줄바꿈 렌더 없음) — 누르면 대시보드의 **그 항목으로** 이동(인박스 "항목 포커스": attention → 우선 탭의 그 행, 브리핑 → 기록 탭의 브리핑 상세 첫 행동 항목, Slack 새 답글 → 같은 메시지가 기타 탭에 있으면 그 행·없으면 홈, 스레드 URL 이 메시지 퍼머링크(`/archives/<채널>/p<ts>`)가 아니어서 키를 못 만들면 늘 홈, 대화 답 → 대화 탭). 아래 줄 앞에 짧은 출처("Slack · #채널 · 보낸 사람", "세션 · 워크트리"), 오른쪽 출처 아이콘 버튼 = 원문 열기(링크 열기와 같은 길, 읽음 처리).
 - 데이터: 대화 = 턴마다 `claude -p`(읽기 전용, 최대 12턴, 질문 2,000자), `~/.ned/chats/`(최근 20개). 비용은 "대화 $x · 오늘 $y".
+- **읽기 권한**: 대화 세션은 `dontAsk` + 명시 허용 목록 — 목록 밖 도구는 묻지 않고 거부. 읽을 수 있는 것: 켠 소스의 커넥터 읽기(Slack·Gmail·캘린더·Jira/Confluence — Atlassian 은 옛 `claude.ai Atlassian`·새 `claude.ai Atlassian MCP` 이름 둘 다·Sentry), 연결돼 있으면 Amplitude(대시보드·차트·노트북·실험·플래그·코호트·지표 조회, 차트 질의)와 Google Drive(검색·읽기), `gh` 읽기·`orca status`, 로컬 파일(Read·Glob·Grep — `chat.read_paths` 폴더 안만). Amplitude 의 `use_amp_*` 처럼 `action` 으로 읽기·쓰기가 갈리는 도구는 Ned 의 가드 훅(`packages/daemon/scripts/chat-guard.mjs`, PreToolUse)이 읽기 action(get·list·analyze 등 화이트리스트)만 통과시키고 만들기·수정·삭제·구독·동기화·모르는 action 은 거부한다. 같은 훅이 Bash 를 단일 `gh` 읽기 명령으로, 로컬 읽기를 허용 폴더 안(심볼릭 링크를 따라간 실제 경로 기준, `..`·상대 경로·경로 없는 Glob/Grep·glob 의 `{ }` 거부)으로 묶고, 숨김 파일·폴더(`.env`·`.git` 등 `.` 으로 시작)와 ~/.ssh·~/.ned·~/.claude·~/Library·셸 히스토리·`.npmrc`·`.git-credentials` 등은 허용 폴더 안이어도 거부(macOS 는 대소문자 무시). 훅이 어떻게 실패해도(node 없음·스크립트 오류·시간 초과) 도구 호출은 막힌다. 그와 별도로 커넥터·`gh` 쓰기 도구 전부를 `permissions.deny` 로 넣어 모델 도구 목록에서 아예 빼고(사용자 설정의 allow 보다 우선), Atlassian `discover`·`executeRead` 같은 임의 작업 실행 도구도 쓰지 않는다. 사용자 Claude 설정이 훅을 끄면(`disableAllHooks`) 혼합 도구·로컬 읽기는 빠지고 `plan` 모드로 돈다. 쓰기(메시지·메일·일정·Jira·GitHub·Drive·Amplitude 변경)는 여전히 직접 못 하고 확인 카드로만. 남는 위험: 읽은 내용(로컬 파일 포함)이 커넥터 검색어로 외부 서비스에 나갈 수 있다 — 민감한 폴더는 허용 목록에 넣지 말 것. 가드 훅이 돌아야 해서 대화 턴엔 사용자 Claude 설정의 훅도 같이 돈다(플러그인은 꺼짐).
+- **로컬 읽기 폴더** `chat.read_paths`(설정 → Claude → 대화창 로컬 읽기 폴더 `c-chat-read`, 한 줄에 하나): 기본 `~/Downloads`·`~/Documents`, 켜진 아카이브 볼트(`archive.vault`)는 자동 포함, 비우면 로컬 읽기 끔. `~`·`/`·홈 폴더나 그 위 폴더는 저장 거부(400).
+- 접근이 거부된 문서(claude.ai 아티팩트·Drive 파일 등)는 "브라우저로 열어 내용을 붙여 넣거나, 작성자에게 공유 요청" 으로 안내. 설문·피드백 응답 같은 외부로 보내는 자동 응답은 하지 않는다. 대화를 작업 세션으로 넘기려면 `actions.chat_write`·`actions.chat_session_create` 를 켜면 대화창이 새 세션(확인 카드)을 제안 — 꺼져 있으면 어디서 켜는지 안내한다.
 - 언제: "오늘 뭐 남았어?", "이 PR 상태는?", "이 기능 어떻게 켜?" 같은 질문.
 - 코드 블록: 답의 ``` 블록마다 우상단 복사 버튼(키보드 Enter/Space 가능) — 언어 표기 줄 빼고 원문만 복사, 1.5초 ✓. 같은 답의 Slack 제안에 정해진 멘션이 있으면 옆에 "<@U…> 포함 복사"(아래 "대화창에서 쓰기" 의 복사용 초안).
 - 표: 답의 마크다운 표(`| a | b |` + `|---|:-:|` 구분선)는 표로 그려진다 — 헤더 굵게, 행 구분선, 구분선의 `:` 대로 정렬, 셀 안 링크·`코드`·**굵게** 그대로(`\|` = 글자 파이프), 빈 셀·열 수가 다른 행은 헤더 열 수에 맞춰 채우거나 자름. 구분선이 없는 파이프 줄과 ``` 블록 안의 표는 글 그대로. 좁은 창에선 표만 가로 스크롤. 우상단 복사 버튼 = 표의 마크다운 원문, 옆 "TSV 복사" = 탭으로 구분한 평문(스프레드시트·Confluence 붙여넣기용, 링크·굵게 표시는 빠짐; `= + - @` 로 시작하는 셀은 수식으로 안 읽히게 앞에 `'`, `"` 든 셀은 따옴표로 감쌈). 버튼은 표 위 한 줄에 따로 있어 헤더를 가리지 않음. 답이 흐르는 동안엔 구분선 줄이 끝나기 전까지 글 그대로, 그 뒤엔 다 받은 행까지만 표로(쓰는 중인 줄은 표 아래 글로). 정리 결과 카드의 "내용 보기"도 같음.
@@ -298,7 +301,7 @@ Ned = 에이전트 세션·업무 신호(Slack·메일·캘린더·Jira·GitHub�
 - 후속(이번에 없음): 보내기(`/api/send`)·초안·세션 만들기 같은 쓰기 도구, 서버→클라이언트 알림(SSE), 다른 포트 자동 반영.
 
 ### 시작하기 — 첫 실행 점검
-- 보여 주는 것: "시작하기" 창 — 소스 연결(설정에서 켠 소스만: Slack·Gmail·Google Calendar·Jira(Atlassian) 커넥터, GitHub `gh`, Sentry MCP) 상태 칩 연결됨/인증 필요/연결 안 됨/연결 중/확인 실패 + 할 일("claude.ai 에서 연결" → https://claude.ai/settings/connectors, `gh auth login`), Slack 팀 ID 입력·저장(`dashboard.slack_team_id`, Slack 소스가 켜졌을 때), 자동 실행(Login Item) 토글, 코드 서명 상태 + 실행할 명령(`bash …/scripts/make-signing-cert.sh` — 다음 `/ned:install` 부터 적용). 맨 위 **claude CLI** 줄: 데몬이 실행하는 claude 경로·버전 칩 정상/너무 오래됨/없음/확인 못 함 — 너무 오래됨·없음이면 "모두 준비됨" 이 아니다.
+- 보여 주는 것: "시작하기" 창 — 소스 연결(설정에서 켠 소스만: Slack·Gmail·Google Calendar·Jira(Atlassian) 커넥터, GitHub `gh`, Sentry MCP) 상태 칩 연결됨/인증 필요/연결 안 됨/연결 중/확인 실패 + 할 일("claude.ai 에서 연결" → https://claude.ai/settings/connectors, `gh auth login`), Slack 팀 ID 입력·저장(`dashboard.slack_team_id`, Slack 소스가 켜졌을 때), 자동 실행(Login Item) 토글, 코드 서명 상태 + 실행할 명령(`bash …/scripts/make-signing-cert.sh` — 다음 `/ned:install` 부터 적용). 맨 위 **claude CLI** 줄: 데몬이 실행하는 claude 경로·버전 칩 정상/너무 오래됨/없음/확인 못 함 — 너무 오래됨·없음이면 "모두 준비됨" 이 아니다. **다른 커넥터**: 소스 행 말고도 연결이 끊긴(실패·인증 필요) MCP 커넥터(예: Amplitude, 등록한 MCP 서버)를 같은 점검 결과에서 골라 보여 주고 재인증 안내(claude.ai → 설정 → 커넥터, 그 밖엔 `claude mcp list`) — 대화창에서 실패하기 전에 알 수 있게. 정보용이라 "모두 준비됨" 에는 영향 없음(`GET /api/setup` 의 `connectors`).
 - **claude CLI 가 너무 오래됨**: claude 가 여러 개 깔려 옛 것(예: npm 전역 1.x)이 실행되면 Ned 가 넘기는 옵션(`--tools` 등)을 몰라 모든 수집·점검이 실패한다. 데몬은 claude 가 시작 줄 없이 실패(exit ≠ 0)하고 stderr 가 `error: unknown option`/`unknown command` 로 시작하는 줄을 남기면 일반 실패와 구분해 "너무 오래됨" 으로 기록(경로·`claude --version`·처음/마지막 시각)하고, 데몬 시작 때도 `claude --version` 이 최소 버전(2.0.0) 미만이면 바로 기록한다. 홈 상단 한 줄("⚠ claude CLI 가 너무 오래됨 — <경로> v<버전>, 필요 ≥ 2.0.0 …")과 시작하기에 보이고, 해결 = 옛 설치 제거 또는 Ned 재시작. 그동안 같은 claude 는 10분에 한 번만 실제로 띄우고 나머지 실행은 바로 실패로 돌려준다(소스마다 같은 오류 반복 안 함; 파일이 바뀌면 바로 다시 시도). 정상 실행이 한 번 되면 저절로 사라진다. 데이터: `GET /api/state` 의 `claude_cli`(너무 오래됐을 때만, 아니면 null)·`claude_running`(진행 중 claude 수), `GET /api/setup` 의 `claude_cli`.
 - **Ned.app 의 claude 고르기**: 후보 중 버전을 읽은 것 중 가장 높은 것(버전을 못 읽은 후보는 늘 뒤), 모든 후보의 버전 확인이 실패하면 캐시(마지막으로 확인된 값)를 그대로 둔다. 고른 경로를 데몬에 `NED_CLAUDE_BIN` 으로 넘겨 데몬은 그 claude 만 실행하고, 데몬 PATH 에서도 고른 claude 의 폴더가 앞에 온다. 실행 뒤 백그라운드 재검색이 다른 claude/node 를 찾으면(버전 확인된 것) 다음 재시작을 기다리지 않고 진행 중 claude 실행이 끝나길 기다렸다가(최대 10분) 데몬을 다시 띄운다(같은 값으로는 한 번만). 버전 확인 실패 사유는 `~/.ned/logs/app-daemon.log` 의 "tool search:" 줄.
 - 데이터: `GET /api/setup`(1분 캐시, "다시 확인" = `?refresh=1`) — claude 를 한 번 띄워 시작 줄(system/init)의 커넥터 상태만 읽고 바로 끈다(모델 호출·비용 없음; `claude mcp list` 는 인증 필요를 연결됨으로 보여서 안 씀). GitHub 은 `gh auth status`, 서명은 `security find-identity -v -p codesigning`. 닫음은 `POST /api/setup/dismiss` → `~/.ned/onboarding.json`(설정 아님). 자동 실행은 Ned.app 만 알 수 있어 앱 창에서만 토글(브라우저로 연 대시보드는 "Ned.app 창의 대시보드 설정 → 앱(Ned.app) 에서" 안내). CLI: `node dist/cli.js setup-check [--json]`.
@@ -334,7 +337,7 @@ Ned = 에이전트 세션·업무 신호(Slack·메일·캘린더·Jira·GitHub�
 - **쓰기 액션**: 기본 말투 `reply_tone` · 소스별 그룹 토글 `actions.*`(위 "쓰기 액션") · 답장 말투 `reply_tone_by_source.*` · 세션 빠른 답 `dashboard.session_quick_replies` · 오늘 한 액션.
 - **수집·보관**: 수집 이력 기록 `history.enabled`(`c-hist-on`) · 표시 구간 Slack 시간 `history.display.slack_hours`·메일 일 `history.display.mail_days` · 수집 창 Slack 전체 재검색 시간 `history.collect.slack_hours`(`c-hist-collect-slack-h`, 24) · 보관 기간 Slack/메일/Jira/GitHub/캘린더 `history.keep_days.*`(0 = 기록 안 함) · 상태 줄(소스별 건수·일수·크기, 마지막 수집·전체 재검색, 다음 수집 창 — `/api/history/status`).
 - **아카이브**: 켜기 `archive.enabled` · 볼트 경로 `archive.vault` · Ned 폴더 `archive.folder` · 담을 것 `archive.include.*` · 내 데일리 노트 embed `archive.daily_embed` · 상태·"지금 쓰기"(위 "아카이브 — Obsidian").
-- **Claude**: 모델 `claude_model`(비우면 기본) · 최대 턴 `claude_max_turns`(25) · 하루 사용 상한 `agenda_daily_budget_usd`(15, 닿으면 자동 실행과 대화가 멈춤, 버튼 실행은 계속).
+- **Claude**: 모델 `claude_model`(비우면 기본) · 최대 턴 `claude_max_turns`(25) · 하루 사용 상한 `agenda_daily_budget_usd`(15, 닿으면 자동 실행과 대화가 멈춤, 버튼 실행은 계속) · 대화창 로컬 읽기 폴더 `chat.read_paths`(한 줄에 하나, 위 "통신기 — Ned Net").
 - **앱 (Ned.app)**: 자동 실행·실행 시 대시보드 열기·자동 시작 시에도 열기·저장소 위치·로그·데몬 다시 시작 — 즉시 적용, "저장" 대상 아님. "업데이트" 소묶음 `updates.auto_check`·`updates.check_hours`·`updates.auto_install` 은 "저장"으로(위 "Ned.app 메뉴 막대 · 설정 → 앱").
 - **저장·되돌리기**:
   - 보여 주는 것: 하단 "● 저장 안 된 변경" + "저장". 바뀐 항목만 저장("바뀐 항목이 없어."면 저장할 게 없음). 다른 곳(다른 탭·config.yaml 직접 수정·데몬 업그레이드)에서 그 사이 바뀌었으면 덮어쓰지 않고 최신 값을 불러온 뒤 내가 수정한 항목은 유지 → 다시 저장.
@@ -393,6 +396,7 @@ Ned = 에이전트 세션·업무 신호(Slack·메일·캘린더·Jira·GitHub�
 | `draft_context_max_age_minutes` · `draft_fast_model` · `drafts_pregenerate` | 180 · sonnet · false | UI 없음 — 초안 빠른 경로·미리 생성 |
 | `agenda_all_limit` · `agenda_context_batch` · `agenda_thread_batch` · `agenda_light_model` | 20 · 5 · 8 · sonnet | UI 없음 — 전체 목록 길이, 맥락·스레드 수집 묶음, 목록 모델 |
 | `chat_ignore_budget` | false | UI 없음 — true 면 하루 상한이 넘어도 통신기 대화는 허용 |
+| `chat.read_paths` | `~/Downloads`, `~/Documents` | 설정 → Claude → 대화창 로컬 읽기 폴더 — 대화창이 Read·Glob·Grep 로 읽을 폴더(절대 경로·`~/…`, ≤20, 비우면 끔, `~`·`/`·홈과 그 위는 거부). 켜진 `archive.vault` 는 자동 포함 |
 
 ## 부록 B — 설정 화면 요소 ↔ 설정 키 (`public/index.html`)
 
@@ -437,6 +441,7 @@ Ned = 에이전트 세션·업무 신호(Slack·메일·캘린더·Jira·GitHub�
 | `c-model` | Claude → 모델 | `claude_model` |
 | `c-turns` | Claude → 최대 턴 | `claude_max_turns` |
 | `c-budget` | Claude → 하루 사용 상한 | `agenda_daily_budget_usd` |
+| `c-chat-read` | Claude → 대화창 로컬 읽기 폴더 | `chat.read_paths` |
 | `c-arch-on` | 아카이브 → 아카이브 켜기 | `archive.enabled` |
 | `c-arch-vault` | 아카이브 → 볼트 경로 | `archive.vault` |
 | `c-arch-folder` | 아카이브 → Ned 폴더 | `archive.folder` |

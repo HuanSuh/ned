@@ -37,6 +37,10 @@ node dist/cli.js setup-check [--json] # 시작하기 점검 1회(아래 "시작�
 - 소스 ↔ 서버 이름 표 `SETUP_SOURCES` 하나(대소문자 무시, 표 이름 + " …" 로 긴 이름도 맞음): slack `claude.ai Slack` · gmail `claude.ai Gmail` · calendar `claude.ai Google Calendar` ·
   jira `claude.ai Atlassian` · sentry `Sentry`(~/.claude.json MCP 서버, `mcp__Sentry__*`) · github 은 커넥터가 아니라 `gh auth status`(exit 0 = 연결됨, gh 없음 = 연결 안 됨).
 - 상태: `connected` · `needs-auth` · `pending`(아직 붙는 중 — 5초 뒤 한 번 더 보고, 그래도면 pending) · 그 밖의 status(`failed` 등) = `error` · 목록에 없음 = `not-connected`. 띄우기 실패·90초 초과 = 커넥터 전부 `error`(detail 에 이유).
+  jira 는 표 이름 `claude.ai Atlassian` 으로 새 서버 `claude.ai Atlassian MCP` 도 맞는다(" …" 규칙).
+- `connectors`: 같은 init 목록에서 소스 행이 아닌 서버 중 `connected`·`pending` 이 아닌 것(예: `claude.ai Amplitude` failed, 등록한 MCP 서버의
+  "Dynamic Client Registration rejected") → `{name, status, fix}` (claude.ai 커넥터는 재인증 링크, 그 밖엔 `claude mcp list`). 추가 probe·LLM 호출 없음,
+  `complete` 에 영향 없음, probe 실패면 `[]`. 대시보드 시작하기 "다른 커넥터"(`onboarding.js connectorRows`)·`ned setup-check` 출력.
 - 코드 서명: `security find-identity -v -p codesigning` 에 "Ned Local Signing" → ok, `-v` 없이만 보이면 `untrusted`, 없으면 `missing`. `command` = `bash <레포>/scripts/make-signing-cert.sh`(다음 설치부터 적용 — package.sh 가 빌드 때 고름).
 - Login Item 은 여기 없다 — `SMAppService` 는 Ned.app 만 읽고 바꾼다(대시보드 → `webkit.messageHandlers.loginItem`, apps/menubar README).
 
@@ -303,7 +307,7 @@ null 이면 `agenda_refresh_minutes`(기본 60), 1..1440)가 지난 소스만 �
 | DELETE | `/api/todos/:id` | 삭제. 없으면 404 |
 | POST | `/api/draft` | 답장·코멘트 초안 3개 (Slack / 메일 / 에이전트 세션 / Jira 코멘트 / GitHub 리뷰). 읽기 전용 `claude -p`. 아래 참고 |
 | GET | `/api/draft/status` | 초안 미리 생성 마지막 실행 `{ pregenerated, skipped_cached, failed, cost_usd, last_run_ts, running }` |
-| POST | `/api/chat` | Ned 채팅 한 턴 `{ conversation_id?, text ≤2000자 }` → `text/event-stream`: `start{conversation_id,title}` → `delta{text}`* (`turn` = 새 응답 시작, `tool{name,label}`) → `done{text,stopped,cost_usd,chat_cost_usd,today_usd,output?,output_error?}` \| `error{error}`. 400 빈/긴 입력, 404 모르는 대화, 409 다른 턴 진행 중, 429 일일 예산 초과(`chat_ignore_budget: true` 면 예외). 읽기 도구만(`--tools ToolSearch,Bash`, 커넥터 읽기 + `gh` 읽기·`orca status`), plan 모드, `--resume <session_id>` 로 이어감, 비용 job `chat`. 저장: `~/.ned/chats/<id>.json` (최근 20개) |
+| POST | `/api/chat` | Ned 채팅 한 턴 `{ conversation_id?, text ≤2000자 }` → `text/event-stream`: `start{conversation_id,title}` → `delta{text}`* (`turn` = 새 응답 시작, `tool{name,label}`) → `done{text,stopped,cost_usd,chat_cost_usd,today_usd,output?,output_error?}` \| `error{error}`. 400 빈/긴 입력, 404 모르는 대화, 409 다른 턴 진행 중, 429 일일 예산 초과(`chat_ignore_budget: true` 면 예외). 읽기 도구만(`--tools ToolSearch,Bash[,Read,Glob,Grep]`, 커넥터 읽기 — 켠 소스 + Amplitude·Google Drive 읽기, Atlassian 옛/새 서버 이름 둘 다 — + `gh` 읽기·`orca status` + `chat.read_paths` 폴더의 로컬 읽기), `dontAsk` 모드(허용 목록 밖은 묻지 않고 거부, 가드를 못 쓰면 `plan`) + 커넥터·`gh` 쓰기 `permissions.deny`, cwd = 빈 `~/.ned/chat-cwd`, `--resume <session_id>` 로 이어감, 비용 job `chat`. 아래 "대화창 가드" 참고. 저장: `~/.ned/chats/<id>.json` (최근 20개) |
 | GET | `/api/chats` | `{ chats: [{id,title,updated_at,messages,cost_usd}], active, input_max }` 최신순 |
 | GET | `/api/chat/:id` | 저장된 대화 `{ id, title, session_id, cost_usd, messages: [{role: user\|ned, text, ts, cost_usd?, error?, stopped?, action?, output?, output_error?}], running }` |
 | POST | `/api/chat/:id/stop` | 진행 중인 턴에 SIGTERM (없으면 404). 지금까지 흐른 텍스트가 `stopped: true` 로 저장됨 |
@@ -471,9 +475,9 @@ Agenda 응답 형태:
 | email | `gmail_draft` | `gmail_draft` (true) | 같은 패턴, 도구는 `mcp__claude_ai_Gmail__create_draft` 하나 (`replyToMessageId` = message_id, `to`/`subject` = draft meta). 보내지 않고 Gmail 임시보관함에 회신 초안만 만든다. `{"ok":true,"id":…}` 여야 성공 |
 | email | `send` | `gmail_send` (false) | 같은 패턴, 도구는 `mcp__claude_ai_Gmail__reply` 하나 (`messageId`, replyAll 없음) |
 | session | `session` | `session_send` (true — 로컬·되돌릴 수 있음) | 세션 이벤트의 `orca_pane`(`<tabId>:<leafId>`)/`orca_tab` → `orca terminal list --json` 의 `leafId`/`tabId` 로 핸들을 찾아 `orca terminal send --terminal <handle> --text <text> --enter`. 이벤트에 Orca 정보가 없거나 터미널이 닫혔으면 409. 권한·선택 대화상자로 기다리는 세션(`inReplyDialog`)도 orca 호출 없이 409 — 그 화면에선 글자는 무시되고 Enter 가 강조된 항목을 확정한다(Claude Code keybindings: Confirmation `confirm:yes` = Enter). 글 ≤2,000자(다른 소스 4,000), CRLF→LF·앞뒤 공백·끝 줄바꿈 제거(Enter 는 `--enter` 한 번). 대기 아닌 세션에도 보낸다(추가 지시). 성공하면 그 세션의 현재 알림을 `dismissAttention` 과 같은 기록으로 내린다(새 Notification 이면 다시 뜸). 대시보드 세션 행(origin `session`)·펫 말풍선(origin `pet`)·초안 팝업·대화창이 쓴다. 테스트는 `_setSessionOrca(mock)` 로 orca 를 바꾼다 |
-| jira | `comment` | `jira_comment` (false) | 같은 패턴, 도구는 `mcp__claude_ai_Atlassian__addCommentToJiraIssue` 하나 (cloudId = URL 의 사이트 호스트, `contentFormat: markdown`, 새 코멘트만). `{"ok":true,"id":…}` 여야 성공 |
-| jira | `transitions` | `jira_transition` (false) | **읽기만**: 도구는 `getTransitionsForJiraIssue` 하나. 응답에 `transitions: [{id, name, to?}]` — 대시보드가 이 목록을 먼저 보여 준다. 로그에도 남는다(mode `transitions`) |
-| jira | `transition` | `jira_transition` (false) | 도구는 `transitionJiraIssue` 하나, `ref.transition_id`(숫자, 위 목록의 id) 필수, `ref.transition_name` 은 로그용. 모델이 같은 id 로 `{"ok":true,"id":"<id>"}` 를 돌려줘야 성공 |
+| jira | `comment` | `jira_comment` (false) | 같은 패턴, 도구는 서버별 하나 — 옛 `mcp__claude_ai_Atlassian__addCommentToJiraIssue` · 새 `mcp__claude_ai_Atlassian_MCP__addOrEditJiraIssueComment`(commentId 없이 = 새 코멘트), 붙어 있는 쪽을 쓴다 (cloudId = URL 의 사이트 호스트, `contentFormat: markdown`, 새 코멘트만). `{"ok":true,"id":…}` 여야 성공 |
+| jira | `transitions` | `jira_transition` (false) | **읽기만**: 도구는 옛 `getTransitionsForJiraIssue` · 새 `getJiraIssue`(`expand: "transitions"`). 응답에 `transitions: [{id, name, to?}]` — 대시보드가 이 목록을 먼저 보여 준다. 로그에도 남는다(mode `transitions`) |
+| jira | `transition` | `jira_transition` (false) | 도구는 두 서버의 `transitionJiraIssue`(`transition: {id}` 만 — fields/targetStatus/sprint 없음), `ref.transition_id`(숫자, 위 목록의 id) 필수, `ref.transition_name` 은 로그용. 모델이 같은 id 로 `{"ok":true,"id":"<id>"}` 를 돌려줘야 성공. Jira 액션은 어느 쪽이든 `discover`/`execute*` 를 허용하지 않는다(`actions.ts` `JIRA_*_TOOLS`) |
 | github | `approve` · `request_changes` · `review_comment` | `github_review` (false) | `claude -p --permission-mode dontAsk --tools Bash --allowedTools "Bash(gh pr review:*)" --max-turns 3`. Ned 가 명령(`gh pr review <n> --repo <r> --approve\|--request-changes\|--comment [--body-file <파일>]`)을 직접 만들고, 본문은 `~/.ned/tmp/gh-body-*.md`(0600, 실행 뒤 삭제)로 넘겨 모델이 셸 인용을 하지 않는다. `approve` 만 본문 생략 가능. `gh pr review` 는 TTY 가 아니면 아무것도 출력하지 않으므로, 성공 판정은 실행 뒤 Ned 가 읽기 전용 `gh pr view --json reviews` + `gh api user` 로 **내 리뷰가 그 상태로 방금 달렸는지** 확인한다 |
 | github | `comment` | `github_review` (false) | 같은 패턴, 허용은 `Bash(gh pr comment:*)` 하나 (`gh pr comment <n> --repo <r> --body-file <파일>`). 출력에 `github.com/<r>/pull/<n>#issuecomment-…` 가 있어야 성공 |
 | calendar | `rsvp` | `calendar_rsvp` (false) | 도구는 `mcp__claude_ai_Google_Calendar__respond_to_event` 하나. `ref.event_id`(+`calendar_id`), `ref.response` = `accepted\|declined\|tentative`, `text` 는 선택(responseComment). `{"ok":true,"status":"<response>"}` 여야 성공 |
@@ -705,6 +709,43 @@ detail `이력 · M/D · …`, `tab: home` / `anchor: card:<slack|mail|jira|gh|c
   `system/init` 에서 claude.ai 서버를 하나도 못 보면 즉시 kill → 기존 argv 로 재실행하고, 그 데몬 프로세스는 이후 기존 argv 를 쓴다
   (로그 `fast start-up came up without claude.ai connectors`).
 - 끄기: `config.yaml` 에 `claude_fast_startup: false` (다음 호출부터 적용). 호출별로는 `ClaudeRunOptions.fastStartup`.
+- 예외 — 통신기 대화(`ClaudeRunOptions.settingsExtra`): 자기 PreToolUse 가드 훅이 돌아야 하므로 `disableAllHooks` 를 넣지 않는다.
+  빠른 시작이면 `{"enabledPlugins": {…: false}, "permissions": {"deny": […]}, "hooks": {…}}`, 아니면 플러그인 없이 같은 문서를 `--settings '<JSON>'` 로 인라인으로 넘긴다 —
+  그래서 대화 턴에는 사용자 settings 의 훅도 같이 돈다(시작이 그만큼 느릴 수 있음). 가드가 꺼진 대화(훅 없음)는 빠른 시작 설정 전체 + deny.
+  확인(init 줄만 띄우고 끈 probe, 모델 호출 없음): `disableAllHooks: true` 는 `--settings` 로 넘긴 훅까지 끈다 · `--setting-sources project,local`(사용자 설정 빼기)은
+  claude.ai 커넥터가 하나도 안 붙는다 — 그래서 사용자 훅만 끄는 방법은 없다.
+
+## 대화창 가드 (`src/chat.ts` `chatRunOptions`·`chatGuardPolicy`, `src/chat-guard-policy.ts`, `scripts/chat-guard.mjs`)
+
+통신기 대화 턴의 `claude -p` 는 `--permission-mode dontAsk` + 명시 `--allowedTools`(목록 밖은 묻지 않고 거부)에 더해, 턴마다
+`$NED_HOME/chat-guard.json`(정책)을 쓰고 PreToolUse 훅 `node scripts/chat-guard.mjs <정책>` 을 모든 도구(matcher `*`)에 붙인다. 훅은 결정적 화이트리스트:
+- 정책 `tools`(읽기 커넥터 도구·ToolSearch) → 통과(판단은 `--allowedTools`). 사용자 settings 의 allow 규칙이 다른 도구를 열어도 훅이 거부한다.
+- `mixed`(`src/connector-tools.ts` `AMPLITUDE_MIXED_TOOLS`): `action` 이 읽기 목록에 있을 때만 — dashboards/notebooks `get`, experiments `get`·`analyze`(기본 get),
+  flags `get`·`list_deployments`(기본 get), cohorts `list`·`get`·`find`·`membership`·`get_destinations`·`get_syncs`·`get_history`(기본 list),
+  metrics `get_metrics`·`get_goals`·`get_goal_alert`. 없는 action 은 서버 기본값으로 보고, 기본값이 없거나 목록 밖·모르는 값이면 거부.
+- Bash: `CHAT_BASH_PREFIXES` 로 시작 + 셸 메타문자(`; & | $ \` < > ( ) \` 줄바꿈) 없음.
+- Read·Glob·Grep: 절대 경로, `..` 세그먼트 없음, 실제 경로(가장 깊은 존재하는 조상을 realpath)가 `read_roots`(= `chat.read_paths` + 켜진 `archive.vault`) 안이고
+  `deny_roots`(~/.ssh·~/.gnupg·~/.aws·~/.kube·~/.docker·~/.config·~/.netrc·~/Library·~/.ned·`$NED_HOME`·~/.claude·`$CLAUDE_CONFIG_DIR`·~/.claude.json·
+  셸/REPL 히스토리·~/.npmrc·~/.yarnrc·~/.git-credentials·~/.gitconfig·~/.pypirc·~/.password-store·~/.env·~/.azure 등 — `chatDenyRoots`) 밖, 루트 아래에 숨김 세그먼트(`.x`) 없음
+  (실제 경로와 쓴 경로 둘 다 — 심볼릭 링크가 dotfile 을 가리켜도 거부). macOS·Windows 는 대소문자 무시 비교.
+  Glob/Grep 은 `path` 필수(없으면 cwd), glob 패턴에 절대 경로·`~`·`..`·`{ }`·숨김 이름 금지. `--allowedTools` 엔 `Read(//<root>/**)` 만(맨 `Glob`·`Grep` 없음 —
+  Claude Code 가 Read 규칙을 Glob/Grep 에도 적용).
+- 루트 검증: `~`·`/`·홈 폴더 자체·그 위 폴더는 `PUT /api/config` 400(`chatReadPathsError`), `normalizeChat`·`chatReadRoots` 도 뺀다(`tooBroadReadPath`).
+- 그 밖의 모든 도구 → 거부(`permissionDecision: "deny"`, 사유는 "Ned 대화창: …").
+- **실패는 차단**: Claude Code 는 훅 exit 2 만 차단하고 그 밖의 비0·시간 초과는 통과시킨다. 그래서 훅 명령은 `'<node>' '<script>' '<policy>' || exit 2`
+  (node 없음 127·import 오류 1 → 2), 스크립트는 4초 안에 못 끝내면 스스로 exit 2(훅 timeout 10초). 스크립트 안 예외도 exit 2.
+- **deny 규칙**(`--settings` 의 `permissions.deny`, `chatDenyRules` — 가드 유무와 상관없이 항상): 커넥터 쓰기 도구 전부(`connector-tools.ts` `CONNECTOR_WRITE_TOOLS` —
+  Slack send/schedule/draft/canvas, Gmail send/reply/forward/draft/label/spam/trash, Calendar create/update/delete/respond, Drive create/update/copy/share/trash/request_access,
+  Atlassian 옛·새 서버 create*/edit*/transition*/addOrEdit*/addComment*/executeWrite/executeDestructive/discover/executeRead, Amplitude manage_*/share_*/create_*/run_amp/피드백,
+  Sentry 쓰기, Claude Docs 쓰기), `gh` 쓰기 Bash 규칙(`GH_WRITE_BASH_DENY`), `Write`·`Edit`·`NotebookEdit`·`WebFetch`·`WebSearch`, deny 루트의 `Read(//<path>/**)`.
+  deny 는 모든 설정의 allow(사용자 `permissions.allow` 포함)보다 우선하고, 훅이 실패해도 남는다. 확인(init probe): 이 settings 로 띄우면 deny 한 쓰기 도구가 모델 도구 목록에서
+  아예 빠진다(예: slack_send_message·executeWrite·Write 없음, slack_read_thread·Read 있음).
+- 훅이 못 도는 경우 — `~/.claude/settings*.json`·managed settings 에 `disableAllHooks`/`allowManagedHooksOnly` 가 true, 또는 정책 파일을 못 씀 —
+  `guard=false`: 혼합 도구·로컬 읽기를 빼고, 훅 없이 deny 규칙만, `--permission-mode plan`. 스트림에 혼합 도구의 쓰기 action 이 보이면(훅이 안 돈 것) 턴을 멈추고 오류로 남긴다(`guardTrip`).
+- 남는 위험: 읽은 내용(로컬 파일·문서)이 커넥터 검색어 인자로 외부 서비스에 나갈 수 있다(읽기 도구의 인자는 막지 않음) — 민감한 폴더는 `chat.read_paths` 에 넣지 말 것.
+  대화 턴엔 사용자 settings 의 훅도 돈다(위 "빠른 시작" 예외) — cwd 가 빈 `chat-cwd` 라 훅이 쓰는 상태 파일도 그 안에 생긴다.
+- 프롬프트(`prompts/chat.md`): 거부 안내 표준 문구, 외부 자동 응답(설문·피드백) 금지, 로컬 읽기 범위(`{{LOCAL_READ}}`), 세션 넘기기(`{{SESSION_RULE}}` — `session_create` 허용 시 제안, 아니면 켜는 곳 안내).
+- 테스트: `test/chat-guard.test.ts`(훅 스크립트를 임시 디렉터리·심볼릭 링크로 단위 테스트, 실제 claude·커넥터 호출 없음).
 
 ## 알림 (`config.notify`)
 

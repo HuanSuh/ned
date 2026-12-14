@@ -28,6 +28,7 @@ import {
 import { normalizeReplyTone, type NedConfig, type ReplyToneSource } from "./config.js";
 import { readRecentEvents, type NedEvent } from "./events.js";
 import { NED_HOME, log, readJson, writeJsonAtomic } from "./paths.js";
+import { atlassianTools } from "./connector-tools.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PROMPTS_DIR = path.resolve(here, "../../../prompts");
@@ -296,7 +297,7 @@ export function draftTools(source: DraftSource): string[] {
   if (source === "slack") return ["ToolSearch", "mcp__claude_ai_Slack__slack_read_thread", "mcp__claude_ai_Slack__slack_read_channel"];
   if (source === "email") return ["ToolSearch", "mcp__claude_ai_Gmail__get_thread", "mcp__claude_ai_Gmail__search_threads"];
   // atlassianUserInfo: who "I" am, so Pass 1 can mark my comments (read-only).
-  if (source === "jira") return ["ToolSearch", "mcp__claude_ai_Atlassian__getJiraIssue", "mcp__claude_ai_Atlassian__atlassianUserInfo"];
+  if (source === "jira") return ["ToolSearch", ...atlassianTools(["getJiraIssue", "atlassianUserInfo"])]; // old + new server names
   return []; // session / github: context is inlined (transcript tail / gh read-only output)
 }
 
@@ -439,7 +440,7 @@ function sourceGuide(req: DraftRequest, fast: AgendaCtx | null = null, prefetche
     const t = jiraTarget(ref);
     const guide = [
       "Jira 이슈에 사용자가 남길 **코멘트** 초안.",
-      `- \`mcp__claude_ai_Atlassian__getJiraIssue\` 로 cloudId=\`${t.cloud_id ?? "(URL 없음)"}\`, issueIdOrKey=\`${t.key}\`, fields=["summary","description","status","assignee","reporter","comment"], responseContentFormat="markdown" 로 1회 읽는다.`,
+      `- Atlassian 커넥터의 \`getJiraIssue\`(mcp__claude_ai_Atlassian__… 또는 mcp__claude_ai_Atlassian_MCP__…, 붙어 있는 쪽)로 cloudId=\`${t.cloud_id ?? "(URL 없음)"}\`, issueIdOrKey=\`${t.key}\`, fields=["summary","description","status","assignee","reporter","comment"], responseContentFormat="markdown" 로 1회 읽는다.`,
       "- 최근 코멘트에서 사용자에게 온 질문·요청이 있으면 그에 대한 답을, 없으면 진행 상황 공유(무엇을 했고 다음에 무엇을 할지)를 쓴다.",
       "- 코멘트는 평문. 다른 사람 언급이 필요하면 이름만 쓴다(멘션 문법 금지). `reply_meta` 는 빈 문자열로 둔다.",
     ].join("\n");
@@ -633,8 +634,8 @@ function extractGuide(req: DraftRequest, fast: AgendaCtx | null): { guide: strin
   return {
     guide: [
       "Jira 이슈의 코멘트 대화.",
-      "- `mcp__claude_ai_Atlassian__atlassianUserInfo` 로 현재 사용자(나)를 확인한다.",
-      `- \`mcp__claude_ai_Atlassian__getJiraIssue\` 로 cloudId=\`${t.cloud_id ?? "(URL 없음)"}\`, issueIdOrKey=\`${t.key}\`, fields=["summary","description","status","assignee","reporter","comment"], responseContentFormat="markdown" 로 1회 읽는다.`,
+      "- Atlassian 커넥터의 `atlassianUserInfo`(mcp__claude_ai_Atlassian__… 또는 mcp__claude_ai_Atlassian_MCP__…, 붙어 있는 쪽)로 현재 사용자(나)를 확인한다.",
+      `- 같은 커넥터의 \`getJiraIssue\` 로 cloudId=\`${t.cloud_id ?? "(URL 없음)"}\`, issueIdOrKey=\`${t.key}\`, fields=["summary","description","status","assignee","reporter","comment"], responseContentFormat="markdown" 로 1회 읽는다.`,
       "- 질문·요청이 없으면 `asks` 는 `[]` (다음 단계가 진행 상황 공유를 쓴다).",
     ].join("\n"),
     ref: base.ref,
