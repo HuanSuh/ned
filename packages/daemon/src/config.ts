@@ -261,6 +261,34 @@ export const CHAT_READ_PATHS_MAX = 20;
 export const DEFAULT_CHAT: NedChat = { read_paths: ["~/Downloads", "~/Documents"] };
 
 /** Merge a chat patch over `base`: read_paths = absolute or "~/" strings (trimmed, ≤ 500 chars, deduped, ≤ 20; "/" dropped). */
+const foldPath = (p: string) => (process.platform === "darwin" || process.platform === "win32" ? p.toLowerCase() : p);
+/**
+ * A chat.read_paths entry that is not allowed → the reason, else null: relative, "/", the home folder itself or any of
+ * its ancestors ("/Users") — a root that broad would open every dotfile and key. normalizeChat drops these;
+ * PUT /api/config refuses them (chatReadPathsError); chat-guard-policy chatReadRoots drops them again.
+ */
+export function tooBroadReadPath(raw: string, home = os.homedir()): string | null {
+  const s = String(raw).trim();
+  const p = s === "~" ? home : s.startsWith("~/") ? path.join(home, s.slice(2)) : s;
+  if (!path.isAbsolute(p)) return "절대 경로나 ~/… 만 돼";
+  const r = foldPath(path.resolve(p)), h = foldPath(path.resolve(home));
+  if (r === foldPath(path.parse(r).root)) return "루트(/)는 안 돼";
+  if (h === r || h.startsWith(r.endsWith(path.sep) ? r : r + path.sep)) return "홈 폴더 자체나 그 위 폴더는 안 돼 — 하위 폴더(예: ~/Documents/notes)를 지정해 줘";
+  return null;
+}
+
+/** PUT /api/config: the first chat.read_paths entry that is too broad / not absolute → the error, else null. */
+export function chatReadPathsError(chat: unknown): string | null {
+  const list = chat && typeof chat === "object" ? (chat as { read_paths?: unknown }).read_paths : undefined;
+  if (!Array.isArray(list)) return null;
+  for (const v of list) {
+    if (typeof v !== "string" || !v.trim()) continue;
+    const why = tooBroadReadPath(v);
+    if (why) return `대화창 로컬 읽기 폴더 "${v.trim().slice(0, 80)}": ${why}`;
+  }
+  return null;
+}
+
 export function normalizeChat(raw: unknown, base: NedChat = DEFAULT_CHAT): NedChat {
   const r = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
   if (!Array.isArray(r.read_paths)) return { read_paths: [...(base.read_paths ?? DEFAULT_CHAT.read_paths)] };
@@ -271,6 +299,10 @@ export function normalizeChat(raw: unknown, base: NedChat = DEFAULT_CHAT): NedCh
     if (p.length > 1) p = p.replace(/\/+$/, "");
     if (!p || p === "/" || /[\u0000-\u001f]/.test(p)) continue;
     if (!(p === "~" || p.startsWith("~/") || path.isAbsolute(p))) continue;
+    if (tooBroadReadPath(p)) {
+      console.warn(`[ned] chat.read_paths: "${p}" 는 너무 넓어 뺐어 — ${tooBroadReadPath(p)}`);
+      continue;
+    }
     if (!out.includes(p)) out.push(p);
   }
   return { read_paths: out.slice(0, CHAT_READ_PATHS_MAX) };

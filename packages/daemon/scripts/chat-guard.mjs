@@ -14,6 +14,8 @@
  * - 그 밖의 모든 도구 → 거부.
  *
  * 거부: stdout 에 hookSpecificOutput.permissionDecision "deny" (exit 0). 이 스크립트 자체가 실패하면 exit 2(차단).
+ * Claude Code 는 exit 2 만 차단하고 그 밖의 비0·시간 초과는 통과시키므로: 훅 명령은 `… || exit 2` 로 감싸고(node·스크립트가
+ * 없어 127/1 로 끝나도 차단, chat-guard-policy.ts guardCommand), 이 스크립트는 4초 안에 못 끝내면 스스로 exit 2.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -45,8 +47,16 @@ export function realish(p) {
   }
 }
 
-const inside = (p, root) => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+/** macOS / Windows file systems are case-insensitive by default: compare paths folded there (~/.SSH is ~/.ssh). */
+const FOLD = process.platform === "darwin" || process.platform === "win32";
+const fold = (p) => (FOLD ? p.toLowerCase() : p);
+const inside = (p, root) => {
+  const a = fold(p), r = fold(root);
+  return a === r || a.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+};
 const hasDotDot = (p) => String(p).split(/[\\/]+/).includes("..");
+/** A hidden segment (".x") in `p` below `root` — dotfiles / dot-folders (.env, .git, .ssh …) are refused by default. */
+const hiddenBelow = (p, root) => path.relative(fold(root), fold(p)).split(path.sep).some((s) => s.startsWith(".") && s !== "." && s !== "");
 
 /** One path argument against the policy → null (ok) or the reason to refuse. */
 export function checkPath(raw, policy) {
@@ -55,14 +65,20 @@ export function checkPath(raw, policy) {
   if (!path.isAbsolute(p)) return `절대 경로만 돼 (${raw})`;
   if (hasDotDot(p)) return `'..' 가 든 경로는 안 돼 (${raw})`;
   const real = realish(p);
-  const roots = (policy.read_roots ?? []).map((r) => realish(expandHome(r)));
-  if (!roots.some((r) => inside(real, r))) return `허용된 로컬 폴더 밖이야 (${raw}) — 설정 → Claude → 대화창 로컬 읽기 폴더(chat.read_paths)`;
+  const rootsRaw = (policy.read_roots ?? []).map((r) => path.resolve(expandHome(r)));
+  const root = rootsRaw.map((r) => realish(r)).find((r) => inside(real, r));
+  if (!root) return `허용된 로컬 폴더 밖이야 (${raw}) — 설정 → Claude → 대화창 로컬 읽기 폴더(chat.read_paths)`;
   const deny = (policy.deny_roots ?? []).map((r) => realish(expandHome(r)));
   if (deny.some((r) => inside(real, r))) return `읽을 수 없는 폴더야 (${raw})`;
+  // Hidden names below the root — on the resolved path and on the path as written (a symlink may hide a dot-name).
+  const rawRoot = rootsRaw.find((r) => inside(path.resolve(p), r));
+  if (hiddenBelow(real, root) || (rawRoot && hiddenBelow(path.resolve(p), rawRoot))) return `숨김 파일·폴더(.으로 시작)는 못 읽어 (${raw})`;
   return null;
 }
 
-const badPattern = (g) => typeof g === "string" && (path.isAbsolute(g) || g.startsWith("~") || hasDotDot(g));
+/** glob arguments: no absolute / ~ / '..' / brace sets (`{a,..}` can expand to anything) / hidden segments. */
+const badPattern = (g) =>
+  typeof g === "string" && (path.isAbsolute(g) || g.startsWith("~") || hasDotDot(g) || /[{}]/.test(g) || g.split(/[\\/]+/).some((s) => s.startsWith(".") && s !== "." && s !== ".."));
 
 /**
  * The decision for one PreToolUse input: { decision: "pass" } or { decision: "deny", reason }.
@@ -96,8 +112,8 @@ export function decide(input, policy) {
     if (name !== "Read" && (target === undefined || target === null || target === "")) return deny(`${name} 는 path 를 허용 폴더 안의 절대 경로로 지정해야 해`);
     const why = checkPath(target, policy);
     if (why) return deny(why);
-    if (name === "Glob" && badPattern(args.pattern)) return deny("glob 패턴엔 절대 경로·'..' 를 못 써");
-    if (name === "Grep" && badPattern(args.glob)) return deny("glob 인자엔 절대 경로·'..' 를 못 써");
+    if (name === "Glob" && badPattern(args.pattern)) return deny("glob 패턴엔 절대 경로·'..'·{ }·숨김 이름을 못 써");
+    if (name === "Grep" && badPattern(args.glob)) return deny("glob 인자엔 절대 경로·'..'·{ }·숨김 이름을 못 써");
     return { decision: "pass" };
   }
 
@@ -121,6 +137,11 @@ async function main() {
 
 const self = fileURLToPath(import.meta.url);
 if (process.argv[1] && path.resolve(process.argv[1]) === self) {
+  // Claude Code lets a hook that times out through (only exit 2 blocks): give up well before the hook timeout, blocking.
+  setTimeout(() => {
+    process.stderr.write("Ned 대화창 가드 시간 초과 — 도구 호출을 막았어\n");
+    process.exit(2);
+  }, 4000).unref();
   main().catch((e) => {
     // Fail closed: exit 2 blocks the tool call; the reason goes to stderr (shown to the model).
     process.stderr.write(`Ned 대화창 가드 오류 — 도구 호출을 막았어: ${String(e && e.message ? e.message : e)}\n`);

@@ -326,7 +326,7 @@ export function sessionRule(cfg: Pick<NedConfig, "actions">): string {
 export function localReadRule(cfg: Pick<NedConfig, "chat" | "archive">, guard = true): string {
   const roots = guard ? chatReadRoots(cfg) : [];
   if (!roots.length) return "로컬 파일 읽기는 꺼져 있다 — 파일 내용이 필요하면 사용자에게 붙여 넣어 달라고 하거나, **설정 → Claude → 대화창 로컬 읽기 폴더**(`chat.read_paths`)에 폴더를 넣으라고 안내한다.";
-  return `로컬 파일: Read·Glob·Grep 로 이 폴더들 안만 읽는다 — ${roots.map((r) => `\`${r}\``).join(", ")}. Glob·Grep 은 \`path\` 에 이 안의 **절대 경로**를 꼭 준다. 그 밖(예: ~/.ssh, ~/.ned, ~/.claude, ~/Library)은 거부된다 — 더 필요하면 **설정 → Claude → 대화창 로컬 읽기 폴더**(\`chat.read_paths\`)에 넣으라고 안내.`;
+  return `로컬 파일: Read·Glob·Grep 로 이 폴더들 안만 읽는다 — ${roots.map((r) => `\`${r}\``).join(", ")}. Glob·Grep 은 \`path\` 에 이 안의 **절대 경로**를 꼭 주고, glob 에 \`{ }\`·\`..\`·숨김 이름은 쓰지 않는다. 숨김 파일·폴더(.env, .git 등)와 그 밖(예: ~/.ssh, ~/.ned, ~/.claude, ~/Library)은 거부된다. 로컬 파일 내용을 커넥터 검색어에 넣어 외부로 보내지 않는다 — 더 필요하면 **설정 → Claude → 대화창 로컬 읽기 폴더**(\`chat.read_paths\`)에 넣으라고 안내.`;
 }
 
 export function buildChatSystemPrompt(cfg: NedConfig, context: string, now = new Date(), features: string | null = readFeaturesSummary(), guard = true): string {
@@ -390,16 +390,20 @@ export function chatGuardPolicy(cfg: Pick<NedConfig, "sources" | "chat" | "archi
  * allowedTools is refused without asking. On top, a PreToolUse hook (scripts/chat-guard.mjs, policy chatGuardPolicy)
  * re-checks every call deterministically — read actions only for the mixed Amplitude tools, real-path checks for
  * Read/Glob/Grep, single `gh`/`orca status` commands for Bash, and refuses any other tool (also ones the user's own
- * settings allow). When the guard can't run (`guard: false`: the user's settings switch hooks off, or the policy file
- * can't be written) the mixed tools and the local reads are left out entirely.
+ * settings allow). `--settings` also carries permissions.deny for every connector / gh write (deny beats any allow,
+ * also the user's, and holds if the hook fails). When the guard can't run (`guard: false`: the user's settings switch
+ * hooks off, or the policy file can't be written) the mixed tools and the local reads are left out and the mode is `plan`.
  */
 export function chatRunOptions(cfg: NedConfig, system: string, resume: string | null, guard = true) {
   const policy = chatGuardPolicy(cfg);
   const reads = guard && policy.read_roots.length > 0;
   return {
-    allowedTools: [...chatTools(cfg), ...(guard ? Object.keys(CHAT_MIXED_TOOLS) : []), ...(reads ? [...readRules(policy.read_roots), "Glob", "Grep"] : [])],
+    // Local reads: only `Read(//<root>/**)` rules (Claude Code applies Read rules to Glob/Grep too) — no bare "Glob"/"Grep",
+    // so a Glob/Grep outside the roots is refused by the permission rules even if the hook failed.
+    allowedTools: [...chatTools(cfg), ...(guard ? Object.keys(CHAT_MIXED_TOOLS) : []), ...(reads ? readRules(policy.read_roots) : [])],
     tools: ["ToolSearch", "Bash", ...(reads ? ["Read", "Glob", "Grep"] : [])], // built-ins: never Edit / Write / WebFetch
-    permissionMode: "dontAsk" as const,
+    // Without the guard there are no mixed tools / local reads, and `plan` refuses anything that is not read-only on top.
+    permissionMode: guard ? ("dontAsk" as const) : ("plan" as const),
     maxTurns: CHAT_MAX_TURNS,
     model: cfg.claude_model,
     timeoutMs: 5 * 60_000,
@@ -407,7 +411,7 @@ export function chatRunOptions(cfg: NedConfig, system: string, resume: string | 
     appendSystemPrompt: system,
     includePartial: true,
     cwd: CHAT_CWD,
-    ...(guard ? { settingsExtra: chatGuardSettings() } : {}),
+    settingsExtra: chatGuardSettings(guard), // permissions.deny always (connector / gh writes, secret folders); the hook with the guard
     ...(resume ? { resume } : {}),
   };
 }

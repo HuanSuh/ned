@@ -16,7 +16,7 @@ import { chatLimitReached, chatValidateContext, previewDigest, reserveChatSend, 
 import { isExternal, sendTargetOf } from "./send-rules.js";
 import { costSummary } from "./costs.js";
 import { checkRange, fetchCalendarRange } from "./calendar.js";
-import { HISTORY_SOURCES, PERSONAS, configChanges, configUpdatedAt, deepMerge, listConfigBackups, loadConfig, logValue, mergeFilters, normalizeActions, normalizeAgendaSourceMinutes, normalizeArchive, normalizeChat, normalizeDashboard, normalizeHistory, normalizeIdleSchedule, normalizeNotifications, normalizeQuietSchedule, normalizeReplyTone, normalizeReplyToneBySource, normalizePersona, normalizeUpdates, normalizePet, normalizeResponsibilities, quickRepliesError, responsibilitiesError, restoreConfigBackup, chatDailyLimitError, groupIdsError, sendRulesError, saveConfig, slackTeamDomainError, slackTeamIdError, sourceRefreshMinutes, watchChannels, type HistorySource, type NedConfig, type NedPet, type PersonaId } from "./config.js";
+import { HISTORY_SOURCES, PERSONAS, configChanges, configUpdatedAt, deepMerge, listConfigBackups, loadConfig, logValue, mergeFilters, normalizeActions, normalizeAgendaSourceMinutes, normalizeArchive, normalizeChat, normalizeDashboard, normalizeHistory, normalizeIdleSchedule, normalizeNotifications, normalizeQuietSchedule, normalizeReplyTone, normalizeReplyToneBySource, normalizePersona, normalizeUpdates, normalizePet, normalizeResponsibilities, quickRepliesError, responsibilitiesError, restoreConfigBackup, chatDailyLimitError, chatReadPathsError, groupIdsError, sendRulesError, saveConfig, slackTeamDomainError, slackTeamIdError, sourceRefreshMinutes, watchChannels, type HistorySource, type NedConfig, type NedPet, type PersonaId } from "./config.js";
 import { DraftError, generateDraft, parseDraftRequest, pregenStatus } from "./drafts.js";
 import { readRecentEvents } from "./events.js";
 import { historyStatus, queryHistory } from "./history.js";
@@ -206,6 +206,8 @@ export function startServer(getConfig: () => NedConfig): void {
     if (respErr) return c.json({ error: respErr, field: "responsibilities" }, 400);
     const limitErr = chatDailyLimitError(body.actions);
     if (limitErr) return c.json({ error: limitErr }, 400);
+    const readPathsErr = chatReadPathsError(body.chat);
+    if (readPathsErr) return c.json({ error: readPathsErr, field: "chat.read_paths" }, 400);
     const groupIdsErr = groupIdsError(body.filters);
     if (groupIdsErr) return c.json({ error: groupIdsErr }, 400);
     const rulesErr = sendRulesError(body.actions);

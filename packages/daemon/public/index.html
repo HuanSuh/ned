@@ -367,7 +367,7 @@
                 <div class="f"><label for="c-budget">하루 사용 상한 ($ 환산)</label><input id="c-budget" type="number" min="0" step="1" required aria-describedby="c-budget-h"><span class="hint" id="c-budget-h">오늘 사용량이 닿으면 자동 실행만 멈춰 (버튼 실행은 제외). 구독 계정이면 사용량 환산값.</span></div>
               </div>
               <div class="form">
-                <div class="f"><label for="c-chat-read">대화창 로컬 읽기 폴더 (한 줄에 하나)</label><textarea id="c-chat-read" rows="3" spellcheck="false" placeholder="~/Downloads&#10;~/Documents" aria-describedby="c-chat-read-h"></textarea><span class="hint" id="c-chat-read-h">Ned 대화창이 파일을 읽을(Read·Glob·Grep) 수 있는 폴더. 절대 경로나 ~/… 만. 비우면 로컬 읽기 끔. 켜진 아카이브 볼트는 자동 포함. ~/.ssh·~/.ned·~/.claude·~/Library 는 안에 있어도 못 읽어.</span></div>
+                <div class="f"><label for="c-chat-read">대화창 로컬 읽기 폴더 (한 줄에 하나)</label><textarea id="c-chat-read" rows="3" spellcheck="false" placeholder="~/Downloads&#10;~/Documents" aria-describedby="c-chat-read-h"></textarea><span class="hint" id="c-chat-read-h">Ned 대화창이 파일을 읽을(Read·Glob·Grep) 수 있는 폴더. 절대 경로나 ~/… 만. 비우면 로컬 읽기 끔. 켜진 아카이브 볼트는 자동 포함. ~·/·홈 폴더 자체는 안 돼. 숨김 파일(.env 등)과 ~/.ssh·~/.ned·~/.claude·~/Library 는 안에 있어도 못 읽어. 읽은 내용은 커넥터 검색어로 외부에 나갈 수 있으니 민감한 폴더는 넣지 마.</span></div>
               </div>
             </div>
           </section>

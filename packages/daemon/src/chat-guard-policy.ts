@@ -10,7 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ChatGuardPolicy } from "../scripts/chat-guard.mjs";
-import type { NedConfig } from "./config.js";
+import { tooBroadReadPath, type NedConfig } from "./config.js";
+import { CHAT_DENY_RULES } from "./connector-tools.js";
 import { NED_HOME } from "./paths.js";
 
 export type { ChatGuardPolicy } from "../scripts/chat-guard.mjs";
@@ -28,25 +29,38 @@ export const DEFAULT_CHAT_READ_PATHS = ["~/Downloads", "~/Documents"];
 /** Folders refused even when a read root contains them (a root of "~" must not open keys / Ned's own state / Claude's settings). */
 export function chatDenyRoots(home = os.homedir()): string[] {
   const claudeDir = process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
-  return [...new Set([path.join(home, ".ssh"), path.join(home, ".gnupg"), path.join(home, ".aws"), path.join(home, ".kube"), path.join(home, ".docker"), path.join(home, ".config"), path.join(home, ".netrc"), path.join(home, "Library"), path.join(home, ".ned"), NED_HOME, path.join(home, ".claude"), claudeDir, path.join(home, ".claude.json")])];
+  const names = [
+    ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config", ".netrc", "Library", ".ned", ".claude", ".claude.json",
+    ".zsh_history", ".bash_history", ".zhistory", ".python_history", ".node_repl_history", ".npmrc", ".yarnrc", ".git-credentials", ".gitconfig",
+    ".pypirc", ".password-store", ".env", ".azure", ".terraform.d", ".vault-token", ".pgpass", ".my.cnf",
+  ];
+  return [...new Set([...names.map((n) => path.join(home, n)), NED_HOME, claudeDir])];
 }
 
 const expand = (p: string, home = os.homedir()) => (p === "~" ? home : p.startsWith("~/") ? path.join(home, p.slice(2)) : p);
+export { tooBroadReadPath };
 
-/** chat.read_paths (+ the archive vault when on) → absolute roots. "/" and relative entries are dropped. */
+/** chat.read_paths (+ the archive vault when on) → absolute roots. Too-broad and relative entries are dropped. */
 export function chatReadRoots(cfg: Pick<NedConfig, "chat" | "archive">, home = os.homedir()): string[] {
   const list = [...(cfg.chat?.read_paths ?? DEFAULT_CHAT_READ_PATHS)];
   if (cfg.archive?.enabled && cfg.archive.vault) list.push(cfg.archive.vault);
   const out = list
-    .map((p) => expand(String(p).trim(), home))
-    .filter((p) => path.isAbsolute(p))
-    .map((p) => path.resolve(p))
-    .filter((p) => p !== path.parse(p).root);
+    .map((p) => String(p).trim())
+    .filter((p) => p && !tooBroadReadPath(p, home))
+    .map((p) => path.resolve(expand(p, home)));
   return [...new Set(out)];
 }
 
 /** `Read(//abs/**)` permission rules for the roots (absolute paths take a leading `//` in Claude Code rules). */
 export const readRules = (roots: string[]) => roots.map((r) => `Read(/${r}/**)`);
+
+/**
+ * `permissions.deny` for every chat turn: the connector / gh write rules (connector-tools.ts CHAT_DENY_RULES) and
+ * `Read(//<deny root>/**)`. Deny beats every allow (the user's settings included) and holds even if the hook fails.
+ */
+export function chatDenyRules(home = os.homedir()): string[] {
+  return [...CHAT_DENY_RULES, ...chatDenyRoots(home).flatMap((r) => [`Read(/${r})`, `Read(/${r}/**)`])];
+}
 
 /** Settings files that can switch every hook off (user + managed; the chat cwd has no project settings). */
 function settingsFiles(): string[] {
@@ -72,14 +86,28 @@ export function guardUsable(files: string[] = settingsFiles()): boolean {
 
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
-/** The hook command (node = the daemon's own runtime). */
-export function guardCommand(policyPath = CHAT_GUARD_POLICY_PATH): string {
-  return `${shq(process.execPath)} ${shq(CHAT_GUARD_SCRIPT)} ${shq(policyPath)}`;
+/**
+ * The hook command (node = the daemon's own runtime). Claude Code blocks a tool only on exit 2 — any other failure
+ * (node gone → 127, a broken script → 1) would let the call through, so every non-zero exit becomes 2.
+ * `node`/`script` are for tests.
+ */
+export function guardCommand(policyPath = CHAT_GUARD_POLICY_PATH, node = process.execPath, script = CHAT_GUARD_SCRIPT): string {
+  return `${shq(node)} ${shq(script)} ${shq(policyPath)} || exit 2`;
 }
 
-/** The `--settings` fragment: one PreToolUse hook on every tool. */
-export function chatGuardSettings(policyPath = CHAT_GUARD_POLICY_PATH): { hooks: { PreToolUse: { matcher: string; hooks: { type: "command"; command: string; timeout: number }[] }[] } } {
-  return { hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: guardCommand(policyPath), timeout: 10 }] }] } };
+export type ChatSettingsExtra = {
+  permissions: { deny: string[] };
+  hooks?: { PreToolUse: { matcher: string; hooks: { type: "command"; command: string; timeout: number }[] }[] };
+};
+
+/**
+ * The chat's `--settings` fragment: always the deny rules; with `guard`, one PreToolUse hook on every tool
+ * (timeout 10s — the script gives up with exit 2 after 4s on its own).
+ */
+export function chatGuardSettings(guard = true, policyPath = CHAT_GUARD_POLICY_PATH): ChatSettingsExtra {
+  const permissions = { deny: chatDenyRules() };
+  if (!guard) return { permissions };
+  return { permissions, hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: guardCommand(policyPath), timeout: 10 }] }] } };
 }
 
 /** Write the policy (only when it changed) and make the empty chat cwd. Returns false if it could not be written. */

@@ -161,7 +161,10 @@ export function buildClaudeArgs(opts: ClaudeRunOptions): string[] {
   if (opts.includePartial) args.push("--include-partial-messages");
   if (opts.isolated) args.push("--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands");
   else if (opts.settingsExtra) {
-    const doc = fast ? { enabledPlugins: fastSettings().enabledPlugins, ...opts.settingsExtra } : opts.settingsExtra;
+    // With its own hooks the run can't take disableAllHooks (verified: it switches `--settings` hooks off too) — plugins
+    // still go off. Without hooks (chat with guard off: just permissions.deny) the full fast settings apply.
+    const base = fast ? ("hooks" in opts.settingsExtra ? { enabledPlugins: fastSettings().enabledPlugins } : fastSettings()) : {};
+    const doc = { ...base, ...opts.settingsExtra };
     args.push("--settings", JSON.stringify(doc), "--disable-slash-commands");
   } else if (fast) args.push(...fastStartupArgs());
   return args;

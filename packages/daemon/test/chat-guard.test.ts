@@ -3,13 +3,14 @@
  * Amplitude tools / Bash / local reads, chat.read_paths, the old+new Atlassian tool names, 시작하기 connector issues and
  * the prompt rules. No claude, no connector: the guard is a plain script fed JSON; chat turns run the NED_NO_LLM stub.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-const { DEFAULT_CONFIG, normalizeChat } = await import("../src/config.js");
+const { DEFAULT_CONFIG, normalizeChat, tooBroadReadPath, chatReadPathsError } = await import("../src/config.js");
+const actions = await import("../src/actions.js");
 const { NED_HOME } = await import("../src/paths.js");
 const { buildClaudeArgs } = await import("../src/claude.js");
 const chat = await import("../src/chat.js");
@@ -88,8 +89,41 @@ describe("chatRunOptions: dontAsk + explicit allowlist", () => {
     expect(o.allowedTools.some((t) => t.includes("use_amp_") || t.includes("use_amplitude_"))).toBe(false);
     expect(o.allowedTools.some((t) => t.startsWith("Read(") || t === "Glob" || t === "Grep")).toBe(false);
     expect(o.tools).toEqual(["ToolSearch", "Bash"]);
-    expect(o.settingsExtra).toBeUndefined();
+    expect(o.permissionMode).toBe("plan"); // no guard → back to plan
+    expect(o.settingsExtra.hooks).toBeUndefined();
+    expect(o.settingsExtra.permissions.deny).toContain("mcp__claude_ai_Slack__slack_send_message"); // deny rules stay
     expect(o.allowedTools).toContain(AMP("get_amplitude_charts")); // plain reads stay
+    // fast start-up without our hook: the full fast settings (disableAllHooks) + the deny rules
+    const argv = buildClaudeArgs({ ...o, fastStartup: true });
+    const doc = JSON.parse(argv[argv.indexOf("--settings") + 1]);
+    expect(doc.disableAllHooks).toBe(true);
+    expect(doc.permissions.deny.length).toBeGreaterThan(50);
+  });
+
+  it("guard on, fast start-up: our hook + deny rules, NOT disableAllHooks (it would switch our own hook off)", () => {
+    const o = chat.chatRunOptions(cfg, "S", null);
+    const argv = buildClaudeArgs({ ...o, fastStartup: true });
+    const doc = JSON.parse(argv[argv.indexOf("--settings") + 1]);
+    expect(doc.disableAllHooks).toBeUndefined();
+    expect(doc.hooks.PreToolUse[0].hooks[0].command).toMatch(/ \|\| exit 2$/);
+    expect(doc.enabledPlugins).toBeDefined();
+  });
+
+  it("deny rules: every connector / gh write, never a read the chat allows", () => {
+    const deny = gp.chatDenyRules();
+    for (const t of [
+      "mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Slack__slack_schedule_message", "mcp__claude_ai_Slack__slack_create_canvas", "mcp__claude_ai_Slack__slack_send_message_draft",
+      "mcp__claude_ai_Gmail__send_message", "mcp__claude_ai_Gmail__reply", "mcp__claude_ai_Gmail__forward", "mcp__claude_ai_Gmail__create_draft", "mcp__claude_ai_Gmail__label_thread", "mcp__claude_ai_Gmail__trash_thread", "mcp__claude_ai_Gmail__mark_thread_spam",
+      "mcp__claude_ai_Google_Calendar__create_event", "mcp__claude_ai_Google_Calendar__update_event", "mcp__claude_ai_Google_Calendar__delete_event", "mcp__claude_ai_Google_Calendar__respond_to_event",
+      "mcp__claude_ai_Google_Drive__create_file", "mcp__claude_ai_Google_Drive__update_file", "mcp__claude_ai_Google_Drive__copy_file", "mcp__claude_ai_Google_Drive__share_file", "mcp__claude_ai_Google_Drive__trash_file", "mcp__claude_ai_Google_Drive__request_access",
+      "mcp__claude_ai_Atlassian__addCommentToJiraIssue", "mcp__claude_ai_Atlassian__transitionJiraIssue", "mcp__claude_ai_Atlassian_MCP__createJiraIssue", "mcp__claude_ai_Atlassian_MCP__editJiraIssue",
+      "mcp__claude_ai_Atlassian_MCP__addOrEditJiraIssueComment", "mcp__claude_ai_Atlassian_MCP__executeWrite", "mcp__claude_ai_Atlassian_MCP__executeDestructive", "mcp__claude_ai_Atlassian_MCP__executeRead",
+      AMP("manage_amp_events"), AMP("share_amp_entities"), AMP("create_group_types"), AMP("check_feedback_requests"),
+      "Bash(gh pr merge:*)", "Bash(gh pr review:*)", "Bash(gh issue create:*)", "Bash(gh api:*)", "Write", "Edit", "WebFetch",
+    ]) expect(deny, t).toContain(t);
+    expect(deny).toContain(`Read(/${path.join(os.homedir(), ".ssh")}/**)`);
+    const o = chat.chatRunOptions({ ...cfg, sources: { ...cfg.sources, jira: true, sentry: true } }, "S", null);
+    for (const t of o.allowedTools) expect(deny, `allowed ${t} is also denied`).not.toContain(t);
   });
 
   it("chat.read_paths [] → no local read tools", () => {
@@ -130,7 +164,9 @@ describe("guard: mixed tools (action whitelist)", () => {
     }
     expect(d("ToolSearch", { query: "select:x" })).toBe("pass");
     expect(d(AMP("get_amplitude_charts"), { chartIds: ["1"] })).toBe("pass");
-    expect(d("mcp__claude_ai_Atlassian_MCP__executeRead", { name: "x" })).toBe("pass");
+    // discover / executeRead are not chat tools (arbitrary operation names)
+    expect(d("mcp__claude_ai_Atlassian_MCP__executeRead", { name: "x" })).toBe("deny");
+    expect(d("mcp__claude_ai_Atlassian_MCP__discover", { query: "x" })).toBe("deny");
   });
 });
 
@@ -168,6 +204,31 @@ describe("guard: local reads (Read / Glob / Grep)", () => {
     expect(d("Glob", { path: root, pattern: "/etc/*" })).toBe("deny");
     expect(d("Glob", { path: root, pattern: "../private/*" })).toBe("deny");
     expect(d("Grep", { path: root, pattern: "x", glob: "../**" })).toBe("deny");
+    expect(d("Glob", { path: root, pattern: "{reports,../private}/*" })).toBe("deny"); // brace sets
+    expect(d("Glob", { path: root, pattern: "**/{a,b}.csv" })).toBe("deny");
+    expect(d("Grep", { path: root, pattern: "x", glob: "*.{env,pem}" })).toBe("deny");
+    expect(d("Glob", { path: root, pattern: "**/.env*" })).toBe("deny"); // hidden names in the pattern
+  });
+  it("hidden files / folders below the root are refused (also behind a symlink); the extended deny list", () => {
+    fs.mkdirSync(path.join(root, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".env"), "SECRET=1");
+    fs.writeFileSync(path.join(root, "reports", ".env.local"), "SECRET=1");
+    fs.symlinkSync(path.join(root, ".env"), path.join(root, "env-link.txt"));
+    expect(d("Read", { file_path: path.join(root, ".env") })).toBe("deny");
+    expect(d("Read", { file_path: path.join(root, "reports", ".env.local") })).toBe("deny");
+    expect(d("Read", { file_path: path.join(root, ".git", "config") })).toBe("deny");
+    expect(d("Glob", { path: path.join(root, ".git"), pattern: "*" })).toBe("deny");
+    expect(d("Read", { file_path: path.join(root, "env-link.txt") })).toBe("deny"); // the real path is a dotfile
+    expect(d("Read", { file_path: path.join(root, "reports", "a.csv") })).toBe("pass");
+    const deny = gp.chatDenyRoots("/Users/me");
+    for (const n of [".zsh_history", ".bash_history", ".npmrc", ".git-credentials", ".gitconfig", ".pypirc", ".password-store", ".gnupg", ".env"]) expect(deny).toContain(`/Users/me/${n}`);
+  });
+  it.runIf(process.platform === "darwin")("deny roots match case-insensitively on macOS (~/.SSH is ~/.ssh)", () => {
+    const p = { ...policy, deny_roots: [path.join(root, "secret")] };
+    expect(guard.decide({ tool_name: "Read", tool_input: { file_path: path.join(root, "SECRET", "x") } }, p).decision).toBe("deny");
+    expect(guard.decide({ tool_name: "Read", tool_input: { file_path: path.join(root, "Secret") } }, p).decision).toBe("deny");
+    const q = { ...policy, read_roots: [root.toUpperCase()] }; // a root written in another case still matches
+    expect(guard.decide({ tool_name: "Read", tool_input: { file_path: path.join(root, "reports", "a.csv") } }, q).decision).toBe("pass");
   });
   it("no read roots → every local read refused", () => {
     const p = { ...policy, read_roots: [] };
@@ -196,6 +257,36 @@ describe("guard script as a hook process", () => {
     const broken = run({ tool_name: "Read" }, path.join(tmp, "missing.json"));
     expect(broken.status).toBe(2);
   });
+  // The hook command as Claude Code runs it (through a shell): any failure must end in exit 2 — the only code that blocks.
+  const sh = (command: string) => spawnSync("/bin/sh", ["-c", command], { input: JSON.stringify({ tool_name: AMP("use_amp_flags"), tool_input: { action: "update" } }), encoding: "utf8" });
+  it("guardCommand: a missing node, a missing script or a missing policy → exit 2 (not 127 / 1, which Claude Code lets through)", () => {
+    const file = path.join(tmp, "policy-cmd.json");
+    fs.writeFileSync(file, JSON.stringify(policy));
+    const good = sh(gp.guardCommand(file));
+    expect(good.status).toBe(0);
+    expect(good.stdout).toContain('"permissionDecision":"deny"');
+    expect(sh(gp.guardCommand(file, path.join(tmp, "no-such-node"))).status).toBe(2);
+    expect(sh(gp.guardCommand(file, process.execPath, path.join(tmp, "no-such-script.mjs"))).status).toBe(2);
+    expect(sh(gp.guardCommand(path.join(tmp, "no-such-policy.json"))).status).toBe(2);
+    const bad = path.join(tmp, "broken.mjs");
+    fs.writeFileSync(bad, "import './nope.mjs';\n");
+    expect(sh(gp.guardCommand(file, process.execPath, bad)).status).toBe(2); // import error (exit 1) → 2
+    expect(gp.guardCommand(file)).toMatch(/ \|\| exit 2$/);
+  });
+  it("the script blocks on its own before the hook timeout (stdin never closes)", async () => {
+    const file = path.join(tmp, "policy-hang.json");
+    fs.writeFileSync(file, JSON.stringify(policy));
+    const t0 = Date.now();
+    const child = spawn("/bin/sh", ["-c", gp.guardCommand(file)], { stdio: ["pipe", "ignore", "ignore"] }); // stdin left open
+    const code = await new Promise<number | null>((res) => {
+      const kill = setTimeout(() => child.kill("SIGKILL"), 9_000);
+      child.on("exit", (c) => { clearTimeout(kill); res(c); });
+    });
+    expect(code).toBe(2);
+    expect(Date.now() - t0).toBeLessThan(8_000);
+    const hook = gp.chatGuardSettings(true, file).hooks!.PreToolUse[0].hooks[0];
+    expect(hook.timeout).toBeGreaterThan(4);
+  }, 15_000);
 });
 
 describe("policy plumbing", () => {
@@ -223,6 +314,15 @@ describe("policy plumbing", () => {
     expect(normalizeChat(undefined)).toEqual(DEFAULT_CONFIG.chat);
     expect(normalizeChat({ read_paths: [] })).toEqual({ read_paths: [] });
   });
+  it("too-broad roots: ~, /, the home folder or its parents are refused (PUT /api/config 400) and dropped", () => {
+    const home = os.homedir();
+    for (const p of ["~", "/", home, path.dirname(home), `${home}/`]) expect(tooBroadReadPath(p), p).not.toBeNull();
+    for (const p of ["~/Documents", path.join(home, "Downloads"), "/Volumes/data"]) expect(tooBroadReadPath(p), p).toBeNull();
+    expect(chatReadPathsError({ read_paths: ["~/Downloads", "~"] })).toMatch(/홈 폴더/);
+    expect(chatReadPathsError({ read_paths: ["~/Downloads"] })).toBeNull();
+    expect(normalizeChat({ read_paths: ["~", "~/Documents", home, "/"] })).toEqual({ read_paths: ["~/Documents"] });
+    expect(gp.chatReadRoots({ chat: { read_paths: ["~", home, "~/Documents"] }, archive: DEFAULT_CONFIG.archive })).toEqual([path.join(home, "Documents")]);
+  });
 });
 
 describe("Atlassian: old and new server names (reads only)", () => {
@@ -233,10 +333,52 @@ describe("Atlassian: old and new server names (reads only)", () => {
       expect(tools).toContain(`mcp__claude_ai_Atlassian_MCP__${n}`);
     }
     expect(tools).toContain("mcp__claude_ai_Atlassian_MCP__searchConfluence");
-    expect(tools.some((t) => /executeWrite|executeDestructive|createJira|editJira|transitionJira|addOrEdit|Confluence(Content)?$/.test(t) && /create|edit|update/i.test(t))).toBe(false);
-    expect(tools.some((t) => /executeWrite|executeDestructive/.test(t))).toBe(false);
+    const atl = tools.filter((t) => t.startsWith("mcp__claude_ai_Atlassian"));
+    for (const t of atl) expect(t, t).not.toMatch(/__(create|edit|update|transition|addOrEdit|addComment|addWorklog|executeWrite|executeDestructive|executeRead|discover)/);
     expect(listTools(["jira"])).toEqual(expect.arrayContaining(["mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql", "mcp__claude_ai_Atlassian_MCP__searchJiraIssuesUsingJql"]));
     expect(draftTools("jira")).toEqual(expect.arrayContaining(["mcp__claude_ai_Atlassian_MCP__getJiraIssue", "mcp__claude_ai_Atlassian_MCP__atlassianUserInfo"]));
+  });
+  it("Jira write actions (확인 카드 실행) take either server's one tool — dontAsk, never discover / execute*", () => {
+    const req = (mode: string, extra: Record<string, unknown> = {}) => ({ source: "jira", mode, text: "hi", ref: { url: "https://acme.atlassian.net/browse/ABC-1", ...extra } });
+    const cases: [string, Record<string, unknown>, string[]][] = [
+      ["comment", {}, ["mcp__claude_ai_Atlassian__addCommentToJiraIssue", "mcp__claude_ai_Atlassian_MCP__addOrEditJiraIssueComment"]],
+      ["transitions", {}, ["mcp__claude_ai_Atlassian__getTransitionsForJiraIssue", "mcp__claude_ai_Atlassian_MCP__getJiraIssue"]],
+      ["transition", { transition_id: "31" }, ["mcp__claude_ai_Atlassian__transitionJiraIssue", "mcp__claude_ai_Atlassian_MCP__transitionJiraIssue"]],
+    ];
+    for (const [mode, extra, tools] of cases) {
+      const b = actions.buildWave2Action(req(mode, extra) as never, {});
+      if (typeof b === "string") throw new Error(b);
+      const o = b.opts!(DEFAULT_CONFIG);
+      expect(o.permissionMode).toBe("dontAsk");
+      expect(o.tools).toEqual(["ToolSearch"]);
+      expect(o.allowedTools).toEqual(["ToolSearch", ...tools]);
+      expect(o.allowedTools!.join(" ")).not.toMatch(/execute|discover/);
+      for (const t of tools) expect(b.prompt).toContain(t);
+    }
+    const c = actions.buildWave2Action(req("comment") as never, {});
+    expect(typeof c !== "string" && c.prompt).toMatch(/commentId 는 절대 넣지 않는다/);
+  });
+});
+
+describe("시작하기: Atlassian old + new server on one row", () => {
+  it("the row takes the best status of the matching servers; a second failing one still shows under connectors", async () => {
+    const servers = [{ name: "claude.ai Atlassian", status: "failed" }, { name: "claude.ai Atlassian MCP", status: "connected" }];
+    expect(sc.serverStatus(servers, "claude.ai Atlassian").status).toBe("connected");
+    expect(sc.pickServer(servers, "claude.ai Atlassian")?.name).toBe("claude.ai Atlassian MCP");
+    const deps = {
+      probeMcp: async () => [...servers, { name: "claude.ai Slack", status: "connected" }],
+      claudeCli: async () => ({ status: "ok" as const, path: "/x", version: "9", min: "2" }),
+      ghAuth: async () => true,
+      identities: async () => '"Ned Local Signing"',
+      sleep: async () => {},
+    };
+    const cfg = { ...DEFAULT_CONFIG, sources: { ...DEFAULT_CONFIG.sources, gmail: false, calendar: false, jira: true, sentry: false }, dashboard: { ...DEFAULT_CONFIG.dashboard, slack_team_id: "T0ABC1234" } };
+    const r = await sc.runSetupCheck(cfg, deps);
+    expect(r.sources.find((s) => s.key === "jira")?.status).toBe("connected");
+    expect(r.connectors.map((c) => c.name)).toEqual(["claude.ai Atlassian"]); // once, not duplicated
+    const both = await sc.runSetupCheck(cfg, { ...deps, probeMcp: async () => [{ name: "claude.ai Atlassian", status: "failed" }, { name: "claude.ai Slack", status: "connected" }] });
+    expect(both.sources.find((s) => s.key === "jira")?.status).toBe("error");
+    expect(both.connectors).toEqual([]); // shown on the row only
   });
 });
 

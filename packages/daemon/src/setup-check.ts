@@ -86,8 +86,17 @@ const nameMatches = (name: string, want: string) => {
 };
 
 /** One server's init status → ours. Absent → not-connected (not added on claude.ai / in ~/.claude.json at all). */
+const RANK: Record<string, number> = { connected: 0, pending: 1, "needs-auth": 2 };
+/**
+ * The server a source row stands for: of all matching names (old `claude.ai Atlassian` and new `claude.ai Atlassian MCP`
+ * can both be listed) the best status — connected, then pending, needs-auth, anything else.
+ */
+export function pickServer(servers: McpServer[], server: string): McpServer | undefined {
+  return servers.filter((x) => nameMatches(x.name, server)).sort((a, b) => (RANK[a.status.toLowerCase()] ?? 3) - (RANK[b.status.toLowerCase()] ?? 3))[0];
+}
+
 export function serverStatus(servers: McpServer[], server: string): { status: CheckStatus; detail?: string } {
-  const s = servers.find((x) => nameMatches(x.name, server));
+  const s = pickServer(servers, server);
   if (!s) return { status: "not-connected" };
   const st = s.status.toLowerCase();
   if (st === "connected") return { status: "connected" };
@@ -109,7 +118,8 @@ export function fixFor(via: SourceCheck["via"], status: CheckStatus): SourceChec
  */
 export function connectorIssues(servers: McpServer[], shown: string[]): ConnectorIssue[] {
   return servers
-    .filter((s) => !["connected", "pending"].includes(s.status.toLowerCase()) && !shown.some((w) => nameMatches(s.name, w)))
+    // `shown` = exact names already on a source row (pickServer) — a second, failing Atlassian server still shows here.
+    .filter((s) => !["connected", "pending"].includes(s.status.toLowerCase()) && !shown.some((w) => w.trim().toLowerCase() === s.name.trim().toLowerCase()))
     .map((s) => {
       const claudeAi = s.name.toLowerCase().startsWith("claude.ai ");
       const fix = claudeAi
@@ -253,7 +263,8 @@ export async function runSetupCheck(cfg: NedConfig, d: SetupDeps = deps()): Prom
   }
 
   const claude_cli = await d.claudeCli();
-  const connectors = probeErr ? [] : connectorIssues(servers, SETUP_SOURCES.filter((s) => s.server).map((s) => s.server!));
+  const rowServers = mcp.map((s) => pickServer(servers, s.server!)?.name).filter((n): n is string => !!n);
+  const connectors = probeErr ? [] : connectorIssues(servers, rowServers);
   const parts = { sources, slack_team_id, signing, claude_cli };
   return { checked_at: Date.now(), ...parts, connectors, complete: setupComplete(parts) };
 }
