@@ -16,7 +16,7 @@ import { chatLimitReached, chatValidateContext, previewDigest, reserveChatSend, 
 import { isExternal, sendTargetOf } from "./send-rules.js";
 import { costSummary } from "./costs.js";
 import { checkRange, fetchCalendarRange } from "./calendar.js";
-import { HISTORY_SOURCES, PERSONAS, configChanges, configUpdatedAt, deepMerge, listConfigBackups, loadConfig, logValue, mergeFilters, normalizeActions, normalizeAgendaSourceMinutes, normalizeArchive, normalizeDashboard, normalizeHistory, normalizeIdleSchedule, normalizeNotifications, normalizeQuietSchedule, normalizeReplyTone, normalizeReplyToneBySource, normalizePersona, normalizeUpdates, normalizePet, normalizeResponsibilities, quickRepliesError, responsibilitiesError, restoreConfigBackup, chatDailyLimitError, groupIdsError, sendRulesError, saveConfig, slackTeamDomainError, slackTeamIdError, sourceRefreshMinutes, watchChannels, type HistorySource, type NedConfig, type NedPet, type PersonaId } from "./config.js";
+import { HISTORY_SOURCES, PERSONAS, configChanges, configUpdatedAt, deepMerge, listConfigBackups, loadConfig, logValue, mergeFilters, normalizeActions, normalizeAgendaSourceMinutes, normalizeArchive, normalizeChat, normalizeDashboard, normalizeHistory, normalizeIdleSchedule, normalizeNotifications, normalizeQuietSchedule, normalizeReplyTone, normalizeReplyToneBySource, normalizePersona, normalizeUpdates, normalizePet, normalizeResponsibilities, quickRepliesError, responsibilitiesError, restoreConfigBackup, chatDailyLimitError, groupIdsError, sendRulesError, saveConfig, slackTeamDomainError, slackTeamIdError, sourceRefreshMinutes, watchChannels, type HistorySource, type NedConfig, type NedPet, type PersonaId } from "./config.js";
 import { DraftError, generateDraft, parseDraftRequest, pregenStatus } from "./drafts.js";
 import { readRecentEvents } from "./events.js";
 import { historyStatus, queryHistory } from "./history.js";
@@ -111,6 +111,7 @@ export function mergeConfigPatch(cur: NedConfig, body: Partial<NedConfig>): NedC
     quiet_schedule: normalizeQuietSchedule(m.quiet_schedule, cur.quiet_schedule),
     idle_schedule: normalizeIdleSchedule(m.idle_schedule, cur.idle_schedule),
     archive: normalizeArchive(m.archive, cur.archive),
+    chat: normalizeChat(rest.chat, cur.chat),
     history: normalizeHistory(m.history, cur.history),
     pet: normalizePet(m.pet, cur.pet),
     updates: normalizeUpdates(m.updates, cur.updates),

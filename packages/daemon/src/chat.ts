@@ -15,6 +15,9 @@ import { personaPrompt } from "./persona.js";
 import { briefingOk, readState, type Briefing, type NedState } from "./state.js";
 import { listTodos, type Todo } from "./todos.js";
 import { createSeenCollector, type SeenSlack, type SeenUser } from "./slack-mentions.js";
+import { decide as decideGuard } from "../scripts/chat-guard.mjs";
+import { CHAT_CWD, chatDenyRoots, chatGuardSettings, chatReadRoots, guardUsable, readRules, writeChatGuardPolicy, type ChatGuardPolicy } from "./chat-guard-policy.js";
+import { AMPLITUDE_MIXED_TOOLS, AMPLITUDE_READ_TOOLS, DRIVE_READ_TOOLS, JIRA_READ_NAMES, atlassianTools } from "./connector-tools.js";
 
 /**
  * Ned 채팅 (dashboard PDA → 대화 탭). One `claude -p` per turn, continued with `--resume <session_id>`:
@@ -309,7 +312,24 @@ export function writeRule(cfg: Pick<NedConfig, "actions">): string {
     : "사용자가 보내기/만들기를 원하면: 할 말(초안 문구)은 대화에 적어 주되, 실제 전송은 \"대시보드의 **답장 초안** 버튼(항목 카드의 ✎)\" 이나 \"**일정 만들기**\" 버튼으로 하라고 안내한다.";
 }
 
-export function buildChatSystemPrompt(cfg: NedConfig, context: string, now = new Date(), features: string | null = readFeaturesSummary()): string {
+/**
+ * 조사 결과를 작업 세션으로 넘기기: session_create 가 허용돼 있으면 그 제안으로, 아니면 어디서 켜는지 안내.
+ * (방식: 기존 session_create 확인 카드 재사용 — 대화 상단 버튼은 만들지 않았다.)
+ */
+export function sessionRule(cfg: Pick<NedConfig, "actions">): string {
+  return allowedChatKinds(cfg).includes("session_create")
+    ? "사용자가 이 조사·대화를 작업 세션으로 넘기길 원하면 `session_create` 제안 블록을 쓴다 — 첫 프롬프트(text)에 지금까지 찾은 사실·링크·결정·할 일을 자기완결적으로 담는다."
+    : "사용자가 이 조사·대화를 작업 세션으로 넘기길 원하면: 지금은 대화창에서 세션을 만들 수 없다고 말하고, **설정 → 쓰기 액션 → 대화창 → '대화창에서 쓰기 허용'(`actions.chat_write`)** 과 **세션 → '대화창에서 세션 만들기'(`actions.chat_session_create`)** 를 켜면 이 대화 맥락으로 세션 만들기를 제안(확인 카드)할 수 있다고 안내한다. 그 전엔 넘길 내용을 첫 프롬프트로 쓸 수 있게 정리해 준다.";
+}
+
+/** 로컬 파일 읽기 범위 안내 (chat.read_paths + 켜진 아카이브 볼트; 가드가 꺼진 턴은 끔). */
+export function localReadRule(cfg: Pick<NedConfig, "chat" | "archive">, guard = true): string {
+  const roots = guard ? chatReadRoots(cfg) : [];
+  if (!roots.length) return "로컬 파일 읽기는 꺼져 있다 — 파일 내용이 필요하면 사용자에게 붙여 넣어 달라고 하거나, **설정 → Claude → 대화창 로컬 읽기 폴더**(`chat.read_paths`)에 폴더를 넣으라고 안내한다.";
+  return `로컬 파일: Read·Glob·Grep 로 이 폴더들 안만 읽는다 — ${roots.map((r) => `\`${r}\``).join(", ")}. Glob·Grep 은 \`path\` 에 이 안의 **절대 경로**를 꼭 준다. 그 밖(예: ~/.ssh, ~/.ned, ~/.claude, ~/Library)은 거부된다 — 더 필요하면 **설정 → Claude → 대화창 로컬 읽기 폴더**(\`chat.read_paths\`)에 넣으라고 안내.`;
+}
+
+export function buildChatSystemPrompt(cfg: NedConfig, context: string, now = new Date(), features: string | null = readFeaturesSummary(), guard = true): string {
   let tpl: string;
   try {
     tpl = fs.readFileSync(PROMPT_PATH, "utf8");
@@ -320,6 +340,8 @@ export function buildChatSystemPrompt(cfg: NedConfig, context: string, now = new
     .replaceAll("{{PERSONA}}", personaPrompt(cfg.persona))
     .replaceAll("{{NOW}}", now.toLocaleString("ko-KR", { dateStyle: "full", timeStyle: "short" }))
     .replaceAll("{{FEATURES}}", featuresBlock(features))
+    .replaceAll("{{LOCAL_READ}}", localReadRule(cfg, guard))
+    .replaceAll("{{SESSION_RULE}}", sessionRule(cfg))
     .replaceAll("{{WRITE_RULE}}", writeRule(cfg))
     .replaceAll("{{WRITE}}", chatWriteBlock(cfg))
     .replace(/\n{3,}/g, "\n\n")
@@ -333,32 +355,80 @@ const READ_TOOLS: Record<"slack" | "gmail" | "calendar" | "jira" | "sentry", str
   slack: ["slack_search_public_and_private", "slack_read_channel", "slack_read_thread", "slack_search_channels", "slack_search_users", "slack_read_user_profile", "slack_read_canvas"].map((t) => `mcp__claude_ai_Slack__${t}`),
   gmail: ["search_threads", "get_thread", "get_message", "list_labels"].map((t) => `mcp__claude_ai_Gmail__${t}`),
   calendar: ["list_events", "get_event", "search_events", "list_calendars", "suggest_time"].map((t) => `mcp__claude_ai_Google_Calendar__${t}`),
-  jira: ["searchJiraIssuesUsingJql", "getJiraIssue", "getVisibleJiraProjects", "search", "fetch", "getConfluencePage", "searchConfluenceUsingCql"].map((t) => `mcp__claude_ai_Atlassian__${t}`),
+  // Both the old `claude.ai Atlassian` and the new `claude.ai Atlassian MCP` server names (src/connector-tools.ts).
+  jira: atlassianTools(JIRA_READ_NAMES),
   sentry: ["mcp__Sentry__search_issues", "mcp__Sentry__get_issue_details"],
 };
+/** Connectors that are not Ned sources but a person may ask about (only there when the user connected them on claude.ai). */
+export const CHAT_EXTRA_READ_TOOLS = [...AMPLITUDE_READ_TOOLS, ...DRIVE_READ_TOOLS];
+/** Read/write tools split by `action` — allowed only with the PreToolUse guard on (it lets the read actions through). */
+export const CHAT_MIXED_TOOLS = AMPLITUDE_MIXED_TOOLS;
 /** `gh` read subcommands + `orca status`. Nothing that can write (no `gh api`, no `gh pr merge/comment`). */
-export const CHAT_BASH_READS = ["gh pr view", "gh pr list", "gh pr status", "gh pr checks", "gh pr diff", "gh issue view", "gh issue list", "gh search", "gh run list", "gh run view", "orca status"].map((c) => `Bash(${c}:*)`);
+export const CHAT_BASH_PREFIXES = ["gh pr view", "gh pr list", "gh pr status", "gh pr checks", "gh pr diff", "gh issue view", "gh issue list", "gh search", "gh run list", "gh run view", "orca status"];
+export const CHAT_BASH_READS = CHAT_BASH_PREFIXES.map((c) => `Bash(${c}:*)`);
 
+/** Connector read tools + `gh` reads (no mixed tools, no local reads — those need the guard, see chatRunOptions). */
 export function chatTools(cfg: Pick<NedConfig, "sources">): string[] {
   const t = ["ToolSearch"];
   for (const k of Object.keys(READ_TOOLS) as (keyof typeof READ_TOOLS)[]) if (cfg.sources[k]) t.push(...READ_TOOLS[k]);
-  return [...t, ...CHAT_BASH_READS];
+  return [...t, ...CHAT_EXTRA_READ_TOOLS, ...CHAT_BASH_READS];
 }
 
-/** Every option of a chat turn's `claude -p` (exported for tests: read-only by construction). */
-export function chatRunOptions(cfg: NedConfig, system: string, resume: string | null) {
+/** The guard's policy for this config (scripts/chat-guard.mjs): exactly what chatRunOptions allows. */
+export function chatGuardPolicy(cfg: Pick<NedConfig, "sources" | "chat" | "archive">): ChatGuardPolicy {
   return {
-    allowedTools: chatTools(cfg),
-    tools: ["ToolSearch", "Bash"], // built-ins: no Edit / Write / Read / WebFetch
-    permissionMode: "plan" as const,
+    tools: chatTools(cfg).filter((t) => !t.startsWith("Bash(")),
+    mixed: CHAT_MIXED_TOOLS,
+    bash: CHAT_BASH_PREFIXES,
+    read_roots: chatReadRoots(cfg),
+    deny_roots: chatDenyRoots(),
+  };
+}
+
+/**
+ * Every option of a chat turn's `claude -p` (exported for tests). `dontAsk` + an explicit allowlist: anything not in
+ * allowedTools is refused without asking. On top, a PreToolUse hook (scripts/chat-guard.mjs, policy chatGuardPolicy)
+ * re-checks every call deterministically — read actions only for the mixed Amplitude tools, real-path checks for
+ * Read/Glob/Grep, single `gh`/`orca status` commands for Bash, and refuses any other tool (also ones the user's own
+ * settings allow). When the guard can't run (`guard: false`: the user's settings switch hooks off, or the policy file
+ * can't be written) the mixed tools and the local reads are left out entirely.
+ */
+export function chatRunOptions(cfg: NedConfig, system: string, resume: string | null, guard = true) {
+  const policy = chatGuardPolicy(cfg);
+  const reads = guard && policy.read_roots.length > 0;
+  return {
+    allowedTools: [...chatTools(cfg), ...(guard ? Object.keys(CHAT_MIXED_TOOLS) : []), ...(reads ? [...readRules(policy.read_roots), "Glob", "Grep"] : [])],
+    tools: ["ToolSearch", "Bash", ...(reads ? ["Read", "Glob", "Grep"] : [])], // built-ins: never Edit / Write / WebFetch
+    permissionMode: "dontAsk" as const,
     maxTurns: CHAT_MAX_TURNS,
     model: cfg.claude_model,
     timeoutMs: 5 * 60_000,
     job: "chat" as const,
     appendSystemPrompt: system,
     includePartial: true,
+    cwd: CHAT_CWD,
+    ...(guard ? { settingsExtra: chatGuardSettings() } : {}),
     ...(resume ? { resume } : {}),
   };
+}
+
+/** Write the guard policy for this turn; false = the guard can't run (hooks off in the user's settings / no policy file). */
+export function prepareChatGuard(cfg: NedConfig): boolean {
+  if (!guardUsable()) {
+    log("chat: the user's Claude settings switch hooks off — Amplitude 혼합 도구와 로컬 읽기 없이 대화");
+    return false;
+  }
+  return writeChatGuardPolicy(chatGuardPolicy(cfg));
+}
+
+/**
+ * Second line behind the hook: a tool_use the guard would refuse for a MIXED tool (a write action) seen in the stream
+ * means the hook did not run (settings ignored?) — the caller stops the turn. Other refusals are left to the hook.
+ */
+export function guardTrip(name: string, input: unknown, policy: ChatGuardPolicy): string | null {
+  if (!policy.mixed[name]) return null;
+  const d = decideGuard({ tool_name: name, tool_input: input }, policy);
+  return d.decision === "deny" ? d.reason : null;
 }
 
 // ---------- turns ----------
@@ -470,22 +540,35 @@ export async function runChatTurn(prep: Extract<ChatPrep, { ok: true }>, emit: C
           emit("delta", { text: ev.delta.text });
         }
       } else if (j.type === "assistant") {
-        const content = (j.message as { content?: { type?: string; name?: string }[] } | undefined)?.content ?? [];
-        for (const c of content) if (c.type === "tool_use" && c.name && c.name !== "ToolSearch") emit("tool", { name: c.name, label: toolLabel(c.name) });
+        const content = (j.message as { content?: { type?: string; name?: string; input?: unknown }[] } | undefined)?.content ?? [];
+        for (const c of content) {
+          if (c.type !== "tool_use" || !c.name) continue;
+          const why = tripped ? null : guardTrip(c.name, c.input, policy);
+          if (why) {
+            // The hook should have refused this already; seeing it here means it may not have run — stop the turn.
+            tripped = why;
+            log(`chat ${chat.id}: guard trip on ${c.name} — ${clip(why, 160)} — stopping the turn`);
+            ctl.abort();
+          }
+          if (c.name !== "ToolSearch") emit("tool", { name: c.name, label: toolLabel(c.name) });
+        }
       }
     };
+    const policy = chatGuardPolicy(cfg);
+    let tripped: string | null = null;
 
     let res: ClaudeRunResult;
     if (llmDisabled()) res = await stubTurn(chat, text, emit, ctl.signal, onEvent);
     else {
-      const system = buildChatSystemPrompt(cfg, liveChatContext(cfg));
-      res = await runClaude(text, chatRunOptions(cfg, system, chat.session_id), { onEvent, signal: ctl.signal });
+      const guard = prepareChatGuard(cfg);
+      const system = buildChatSystemPrompt(cfg, liveChatContext(cfg), new Date(), readFeaturesSummary(), guard);
+      res = await runClaude(text, chatRunOptions(cfg, system, chat.session_id, guard), { onEvent, signal: ctl.signal });
       if (!res.ok && !res.aborted && chat.session_id && /no conversation found|session/i.test(res.error ?? "")) {
         log(`chat ${chat.id}: resume ${chat.session_id} failed (${clip(res.error, 120)}) — new session with the transcript`);
         emit("turn", {});
         streamed = "";
         const first = res.cost_usd;
-        res = await runClaude(transcriptPreamble(chat) + text, chatRunOptions(cfg, system, null), { onEvent, signal: ctl.signal });
+        res = await runClaude(transcriptPreamble(chat) + text, chatRunOptions(cfg, system, null, guard), { onEvent, signal: ctl.signal });
         res.cost_usd += first;
       }
     }
@@ -505,7 +588,8 @@ export async function runChatTurn(prep: Extract<ChatPrep, { ok: true }>, emit: C
     const sn = seen.result();
     if (sn.seen.length) msg.seen_slack = sn.seen;
     if (sn.users.length) msg.seen_users = sn.users;
-    if (res.aborted) msg.stopped = true;
+    if (tripped) msg.error = clip(`대화창 가드가 쓰기 동작을 막고 대화를 멈췄어 — ${tripped}`, 300);
+    else if (res.aborted) msg.stopped = true;
     else if (!res.ok) msg.error = clip(res.error || "실패", 300);
     else {
       // 정리 결과물: a ```ned-output block is saved by the daemon (no extra claude call) and shown as a 저장 카드.
@@ -520,7 +604,7 @@ export async function runChatTurn(prep: Extract<ChatPrep, { ok: true }>, emit: C
     chat.updated_at = msg.ts;
     saveChat(chat);
     log(`chat ${chat.id}: ${res.aborted ? "stopped" : res.ok ? "ok" : `error ${clip(res.error, 120)}`} $${cost.toFixed(4)} ${res.num_turns} turns ${Date.now() - started}ms`);
-    if (!res.ok && !res.aborted) emit("error", { conversation_id: chat.id, ts: msg.ts, error: msg.error, text: answer, cost_usd: cost, chat_cost_usd: chat.cost_usd, today_usd: todayCost() });
+    if (tripped || (!res.ok && !res.aborted)) emit("error", { conversation_id: chat.id, ts: msg.ts, error: msg.error, text: answer, cost_usd: cost, chat_cost_usd: chat.cost_usd, today_usd: todayCost() });
     else emit("done", { conversation_id: chat.id, ts: msg.ts, text: answer, stopped: !!res.aborted, cost_usd: cost, chat_cost_usd: chat.cost_usd, today_usd: todayCost(), ...(msg.output ? { output: msg.output } : {}), ...(msg.output_error ? { output_error: msg.output_error } : {}) });
   } catch (e) {
     log(`chat ${chat.id}: unexpected ${String(e)}`);

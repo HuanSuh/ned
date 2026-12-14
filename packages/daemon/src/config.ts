@@ -74,6 +74,8 @@ export interface NedConfig {
   dashboard: NedDashboard;
   /** Ned 채팅 (POST /api/chat) runs even when today's spend ≥ agenda_daily_budget_usd. Default false: 429 over budget. */
   chat_ignore_budget: boolean;
+  /** Ned 대화창 (Ned Net) 읽기 범위 — chat.read_paths: Read/Glob/Grep 가 볼 수 있는 로컬 폴더. src/chat-guard-policy.ts. */
+  chat: NedChat;
   /** Obsidian 아카이브: the daemon writes a daily report + 정리 결과물 notes into a vault (no claude call). src/archive.ts. */
   archive: NedArchive;
   /** 수집 이력 (src/history.ts): what agenda collected, kept per source; Slack·메일 cards / patrol / drafts read their display window from it. */
@@ -246,6 +248,32 @@ export function normalizeHistory(raw: unknown, base: NedHistory = DEFAULT_HISTOR
   const floor: Partial<Record<HistorySource, number>> = { slack: Math.ceil(collect.slack_hours / 24), mail: display.mail_days };
   for (const [s, min] of Object.entries(floor) as [HistorySource, number][]) if (keep_days[s] > 0 && keep_days[s] < min) keep_days[s] = min;
   return { enabled: typeof r.enabled === "boolean" ? r.enabled : base.enabled !== false, display, keep_days, collect };
+}
+
+export interface NedChat {
+  /**
+   * 대화창이 로컬 파일을 읽을 수 있는 폴더 (절대 경로 또는 "~/…", ≤ CHAT_READ_PATHS_MAX). [] = 로컬 읽기 끔.
+   * 켜진 아카이브 볼트(archive.vault)는 따로 더해진다. ~/.ssh·~/.ned·~/.claude·~/Library 등은 이 안에 있어도 거부.
+   */
+  read_paths: string[];
+}
+export const CHAT_READ_PATHS_MAX = 20;
+export const DEFAULT_CHAT: NedChat = { read_paths: ["~/Downloads", "~/Documents"] };
+
+/** Merge a chat patch over `base`: read_paths = absolute or "~/" strings (trimmed, ≤ 500 chars, deduped, ≤ 20; "/" dropped). */
+export function normalizeChat(raw: unknown, base: NedChat = DEFAULT_CHAT): NedChat {
+  const r = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  if (!Array.isArray(r.read_paths)) return { read_paths: [...(base.read_paths ?? DEFAULT_CHAT.read_paths)] };
+  const out: string[] = [];
+  for (const v of r.read_paths) {
+    if (typeof v !== "string") continue;
+    let p = v.trim().slice(0, 500);
+    if (p.length > 1) p = p.replace(/\/+$/, "");
+    if (!p || p === "/" || /[\u0000-\u001f]/.test(p)) continue;
+    if (!(p === "~" || p.startsWith("~/") || path.isAbsolute(p))) continue;
+    if (!out.includes(p)) out.push(p);
+  }
+  return { read_paths: out.slice(0, CHAT_READ_PATHS_MAX) };
 }
 
 export interface NedArchive {
@@ -968,6 +996,7 @@ export const DEFAULT_CONFIG: NedConfig = {
   agenda_light_model: "sonnet",
   dashboard: DEFAULT_DASHBOARD,
   chat_ignore_budget: false,
+  chat: DEFAULT_CHAT,
   archive: DEFAULT_ARCHIVE,
   history: DEFAULT_HISTORY,
   pet: DEFAULT_PET,
@@ -1004,6 +1033,7 @@ export function loadConfig(): NedConfig {
       drafts_pregenerate: parsed.drafts_pregenerate === true,
       heartbeat_skip_unchanged: parsed.heartbeat_skip_unchanged !== false,
       chat_ignore_budget: parsed.chat_ignore_budget === true,
+      chat: normalizeChat(parsed.chat),
       archive: normalizeArchive(parsed.archive),
       history: normalizeHistory(parsed.history),
       pet: normalizePet(parsed.pet),

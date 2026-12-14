@@ -107,9 +107,10 @@ describe("prompt: allowed kinds only", () => {
   it("the chat itself stays read-only whatever chat_write says", () => {
     setConfig(ALL_ON);
     const opts = chat.chatRunOptions(loadConfig(), "sys", null);
-    expect(opts.permissionMode).toBe("plan");
-    expect(opts.tools).toEqual(["ToolSearch", "Bash"]);
-    expect(opts.allowedTools.some((t: string) => /send|create|reply|comment|transition|respond|review/i.test(t) && !t.startsWith("Bash(gh"))).toBe(false);
+    expect(opts.permissionMode).toBe("dontAsk");
+    expect(opts.tools).toEqual(["ToolSearch", "Bash", "Read", "Glob", "Grep"]); // no Edit / Write / WebFetch
+    // listJiraIssueComments is a read (comment list), not a comment write
+    expect(opts.allowedTools.some((t: string) => /send|create|reply|comment|transition|respond|review/i.test(t) && !t.startsWith("Bash(gh") && !t.endsWith("__listJiraIssueComments"))).toBe(false);
   });
 
   it("context carries the ids a proposal needs (session_id, event_id)", () => {

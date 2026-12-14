@@ -237,6 +237,7 @@ export function renderConfig(c = S.config, { preview = false } = {}) {
   $("c-model").value = c.claude_model ?? "";
   $("c-turns").value = c.claude_max_turns ?? "";
   $("c-budget").value = c.agenda_daily_budget_usd ?? "";
+  $("c-chat-read").value = (c.chat?.read_paths ?? []).join("\n");
   renderArchive(c); // 아카이브 (Obsidian)
   renderHistorySettings(c); // 수집·보관
   renderUpdates(c); // 앱 → 업데이트 (config.updates — saved with 저장, unlike the rest of 앱)
@@ -285,6 +286,7 @@ export function readBody() {
     claude_model: $("c-model").value.trim() || null,
     claude_max_turns: Number($("c-turns").value),
     agenda_daily_budget_usd: Number($("c-budget").value),
+    chat: { read_paths: $("c-chat-read").value.split("\n").map((s) => s.trim()).filter(Boolean) },
     archive: readArchive(),
     ...(readUpdates() ? { updates: readUpdates() } : {}), // 앱 → 업데이트
     history: readHistorySettings(),

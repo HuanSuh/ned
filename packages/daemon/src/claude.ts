@@ -51,7 +51,7 @@ export interface ClaudeRunOptions {
   maxTurns: number;
   model?: string | null;
   timeoutMs?: number;
-  /** Default `plan` (read-only). Action runs use `dontAsk`: anything not in allowedTools is denied, never prompted. */
+  /** Default `plan` (read-only). Action runs and the chat use `dontAsk`: anything not in allowedTools is denied, never prompted. */
   permissionMode?: "plan" | "dontAsk";
   /** `--tools`: restrict the built-in tool set (e.g. ["ToolSearch"], or [] = no built-ins). Omitted = default set. */
   tools?: string[];
@@ -75,6 +75,14 @@ export interface ClaudeRunOptions {
   appendSystemPrompt?: string;
   /** `--include-partial-messages`: stream_event text deltas (chat). */
   includePartial?: boolean;
+  /**
+   * Extra settings for this run (chat: the PreToolUse guard hook, src/chat-guard-policy.ts), passed inline with `--settings`.
+   * Replaces the fast-startup settings document: the user's plugins are still turned off on a fast run, but
+   * `disableAllHooks` is NOT set (it would switch this run's own hook off too) — so the user's settings hooks run as well.
+   */
+  settingsExtra?: Record<string, unknown>;
+  /** Working folder of the `claude` process (chat: an empty folder, see CHAT_CWD). Not part of argv. */
+  cwd?: string;
 }
 
 /**
@@ -152,7 +160,10 @@ export function buildClaudeArgs(opts: ClaudeRunOptions): string[] {
   if (opts.appendSystemPrompt) args.push("--append-system-prompt", opts.appendSystemPrompt);
   if (opts.includePartial) args.push("--include-partial-messages");
   if (opts.isolated) args.push("--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands");
-  else if (fast) args.push(...fastStartupArgs());
+  else if (opts.settingsExtra) {
+    const doc = fast ? { enabledPlugins: fastSettings().enabledPlugins, ...opts.settingsExtra } : opts.settingsExtra;
+    args.push("--settings", JSON.stringify(doc), "--disable-slash-commands");
+  } else if (fast) args.push(...fastStartupArgs());
   return args;
 }
 
@@ -176,12 +187,12 @@ export async function runClaude(prompt: string, opts: ClaudeRunOptions, hooks: C
   // Known-outdated CLI (src/claude-cli.ts): answer at once instead of hitting the same "unknown option" per source.
   const skip = outdatedSkip(bin);
   if (skip) return { ok: false, text: "", cost_usd: 0, num_turns: 0, duration_ms: 0, error: skip, argv };
-  let r = await spawnClaude(bin, prompt, argv, opts.timeoutMs, guard, hooks);
+  let r = await spawnClaude(bin, prompt, argv, opts.timeoutMs, guard, hooks, opts.cwd);
   if (r.noConnectors && !hooks.signal?.aborted) {
     fastStartupBroken = true;
     log(`claude -p: fast start-up came up without claude.ai connectors (${r.mcp_servers?.join(", ") || "no MCP servers"}) — falling back to full settings for this daemon run`);
     argv = buildClaudeArgs({ ...opts, fastStartup: false });
-    r = await spawnClaude(bin, prompt, argv, opts.timeoutMs, false, hooks);
+    r = await spawnClaude(bin, prompt, argv, opts.timeoutMs, false, hooks, opts.cwd);
   }
   if (r.outdated) r.error = `claude CLI 가 너무 오래됨 (${bin}: ${noteClaudeOutdated(bin, r.outdated)}) — ${(r.error ?? "").trim().slice(0, 200)}`;
   else if (r.ok || r.sawStream) noteClaudeOk(); // it parsed our argv and started a session
@@ -206,13 +217,13 @@ interface SpawnResult extends ClaudeRunResult {
  * same fields as `--output-format json`, and the `system/init` line lists the MCP servers so a connector-less start can
  * be cut before the first API call. A server still `pending` at init counts as present (connectors attach late).
  */
-function spawnClaude(bin: string, prompt: string, args: string[], timeoutMs: number | undefined, guardConnectors: boolean, hooks: ClaudeStreamHooks = {}): Promise<SpawnResult> {
+function spawnClaude(bin: string, prompt: string, args: string[], timeoutMs: number | undefined, guardConnectors: boolean, hooks: ClaudeStreamHooks = {}, cwd?: string): Promise<SpawnResult> {
   return new Promise((resolve) => {
     const started = Date.now();
     // Long list answers (Slack items + all + watch channels) can exceed the CLI's default output cap and come back
     // cut off mid-JSON; ask for the model's full budget unless the user pinned their own.
     const env = { CLAUDE_CODE_MAX_OUTPUT_TOKENS: "32000", ...process.env, NED_CHILD: "1" };
-    const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], env });
+    const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], env, ...(cwd ? { cwd } : {}) });
     trackClaudeProcess(child);
     let buf = "";
     let lastText = "";

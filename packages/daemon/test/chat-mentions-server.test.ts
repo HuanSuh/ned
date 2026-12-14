@@ -267,7 +267,7 @@ describe("chat_write off → read-only at once", () => {
     for (const cfg of [off, on]) {
       const tools = chat.chatTools({ sources: { ...DEFAULT_CONFIG.sources, slack: true } });
       expect(tools.some((t) => /send_message|schedule_message|create_canvas|update_canvas|draft/.test(t))).toBe(false);
-      expect(chat.chatRunOptions(cfg, "s", null).permissionMode).toBe("plan");
+      expect(chat.chatRunOptions(cfg, "s", null).permissionMode).toBe("dontAsk");
     }
   });
 });

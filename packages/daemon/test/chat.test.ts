@@ -185,19 +185,19 @@ describe("feature guide (docs/FEATURES.md 요약) in the system prompt", () => {
 });
 
 describe("chat run options are read-only", () => {
-  it("allowedTools: reads only; --tools has no Edit/Write; plan mode; resume + system prompt + partial deltas", () => {
+  it("allowedTools: reads only; --tools has no Edit/Write; dontAsk mode; resume + system prompt + partial deltas", () => {
     const cfg = { ...loadConfig(), sources: { ...DEFAULT_CONFIG.sources, sentry: true } };
     const o = chat.chatRunOptions(cfg, "SYS", "sess-9");
-    for (const t of o.allowedTools) expect(t).not.toMatch(/send|create|update|delete|trash|reply|draft|_label_|unlabel|edit|transition|addComment|merge|respond|share|Write|Edit/i);
+    for (const t of o.allowedTools) expect(t).not.toMatch(/send|create|update|delete|trash|reply|draft|_label_|unlabel|edit|transition|addComment|merge|respond|share_|request_access|executeWrite|executeDestructive|manage_|feedback|Write|Edit/i);
     expect(o.allowedTools).toContain("mcp__claude_ai_Slack__slack_read_thread");
     expect(o.allowedTools).toContain("Bash(gh pr view:*)");
     expect(o.allowedTools).toContain("Bash(orca status:*)");
     expect(o.allowedTools.some((t: string) => t.startsWith("Bash(gh api"))).toBe(false);
-    expect(o.tools).toEqual(["ToolSearch", "Bash"]);
+    expect(o.tools).toEqual(["ToolSearch", "Bash", "Read", "Glob", "Grep"]);
     expect(o.maxTurns).toBe(12);
     expect(o.job).toBe("chat");
     const argv = buildClaudeArgs({ ...o, fastStartup: false });
-    expect(argv.slice(argv.indexOf("--permission-mode"), argv.indexOf("--permission-mode") + 2)).toEqual(["--permission-mode", "plan"]);
+    expect(argv.slice(argv.indexOf("--permission-mode"), argv.indexOf("--permission-mode") + 2)).toEqual(["--permission-mode", "dontAsk"]);
     expect(argv.slice(argv.indexOf("--resume"), argv.indexOf("--resume") + 2)).toEqual(["--resume", "sess-9"]);
     expect(argv.slice(argv.indexOf("--append-system-prompt"), argv.indexOf("--append-system-prompt") + 2)).toEqual(["--append-system-prompt", "SYS"]);
     expect(argv).toContain("--include-partial-messages");
